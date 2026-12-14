@@ -6,7 +6,7 @@
 import { createVocalSingingEngine } from "./vocal-singing-engine-part2.js";
 import { createFemaleHumanSampleBankEngine } from "./female-human-sample-bank-engine-part2.js";
 
-export const VOICE_STUDIO_PART2_VERSION = "1.6.0";
+export const VOICE_STUDIO_PART2_VERSION = "1.7.0";
 const ENGINE_ID = "model-free-vocal-singing";
 const GLOBAL_KEY = "__SwarSadhikaUniversalVoiceStudioPart2";
 const PANEL_ID = "swar-sadhika-universal-voice-studio-part2";
@@ -75,7 +75,7 @@ export function mountSharedVoiceStudioPart2(options = {}) {
   </style>
   <section class="panel" role="dialog" aria-label="मानवीय रिकॉर्डिंग आधारित संस्कृत गायन स्टूडियो" hidden>
     <header><h2>स्वर-साधिका · Voice Studio</h2><button class="close secondary" type="button" aria-label="बंद करें">✕</button></header>
-    <p class="small">सहेली की निजी रिकॉर्डिंग का स्थानीय, मॉडल-मुक्त ध्वनि-विश्लेषण और संस्कृत सुरबद्ध गायन। रिकॉर्डिंग इसी उपकरण के IndexedDB में रहती है।</p>
+    <p class="small">मुख्य गायन बटन चिह्नित मूल रिकॉर्डिंग के ध्वनि-खंड जोड़कर चलाता है। रिकॉर्डिंग इसी उपकरण के IndexedDB में रहती है; बिना चिह्नित ध्वनियों के लिए मित्र की आवाज़ का दावा नहीं किया जाता।</p>
     <section class="bank" aria-label="मानवीय आवाज़ का स्थानीय Sample Bank">
       <h3>सहेली की रिकॉर्ड की गई आवाज़</h3>
       <p class="small">चारों MP3 इस उपकरण पर निजी IndexedDB में संग्रहित होंगी। रिकॉर्डिंग सार्वजनिक GitHub पर अपलोड नहीं होगी।</p>
@@ -118,7 +118,7 @@ export function mountSharedVoiceStudioPart2(options = {}) {
       <div class="row">
         <button class="unit-save primary" type="button">चुना हुआ नमूना सुरक्षित करें</button>
       </div>
-      <p class="small">पूरा मंत्र यदि रिकॉर्डिंग में लगातार गाया गया है, तो उसकी पूरी अवधि चुनकर वही पाठ लिखें। इससे ऐप मूल मानवीय गायन को एक क्लिप के रूप में चला सकेगा। अक्षर-खंड भी अलग-अलग चिह्नित किए जा सकते हैं।</p>
+      <p class="small">सबसे विश्वसनीय परिणाम के लिए पूरा मंत्र या शब्द रिकॉर्डिंग में लगातार गाया गया हो तो उसकी पूरी अवधि को उसी पाठ के नाम से सुरक्षित करें। वैकल्पिक रूप से अलग-अलग अक्षर-खंड चिह्नित करें; पाठ तभी चलेगा जब उसके सभी अक्षरों के मूल रिकॉर्डेड नमूने उपलब्ध होंगे।</p>
       <h4>सुरक्षित ध्वनि-खंड</h4>
       <div class="unit-list bank-list"><div class="empty">अभी कोई अक्षर-नमूना चिह्नित नहीं है।</div></div>
     </section>
@@ -129,7 +129,7 @@ export function mountSharedVoiceStudioPart2(options = {}) {
       <input class="rate" type="range" min="0.65" max="1.25" step="0.01" value="0.90">
     </label>
     <div class="row">
-      <button class="bank-sing primary" type="button">सहेली की आवाज़ में पाठ करें</button>
+      <button class="bank-sing primary" type="button">सहेली की रिकॉर्डिंग से गायन करें</button>
       <button class="play secondary" type="button">पुराना DSP परीक्षण</button>
     </div>
     <div class="row">
@@ -137,8 +137,8 @@ export function mountSharedVoiceStudioPart2(options = {}) {
       <button class="resume secondary" type="button" disabled>फिर शुरू करें</button>
       <button class="stop secondary" type="button" disabled>रोकें</button>
     </div>
-    <div class="status" role="status" aria-live="polite">पहले सहेली की आवाज़ का स्थानीय प्रोफ़ाइल तैयार करें। फिर टेक्स्ट बॉक्स में मंत्र, श्लोक या स्तोत्र लिखकर सहेली की आवाज़ में पाठ करें।</div>
-    <p class="small foot">यह पहला मॉडल-पथ बोलकर पाठ करने वाला TTS है, रागबद्ध गायन का प्रमाणित इंजन नहीं। सुरबद्ध गायन अलग चरण होगा। मॉडल के भार CC BY-NC शर्तों के अधीन हैं; व्यक्तिगत गैर-व्यावसायिक उपयोग के लिए।</p>
+    <div class="status" role="status" aria-live="polite">पहले मूल रिकॉर्डिंग आयात करें और पूरे मंत्र/शब्द या उसके अक्षर-खंड चिह्नित करें। फिर वही पाठ मूल रिकॉर्डेड आवाज़ से चलाएँ।</div>
+    <p class="small foot">मुख्य बटन मूल रिकॉर्डेड मानवीय ध्वनि-खंड चलाता है। “पुराना DSP परीक्षण” अलग कृत्रिम source-filter परीक्षण है; वह मित्र की रिकॉर्डिंग से बनी आवाज़ नहीं है।</p>
   </section>
   <div class="launcher"><button class="launch" type="button" aria-expanded="false">♫ स्वर नियंत्रण</button></div>
   `;
@@ -553,34 +553,55 @@ export function mountSharedVoiceStudioPart2(options = {}) {
   async function singWithHumanSamples() {
     if (disposed || busy || activeKind) return;
     const text = textInput.value.trim();
-    if (!text) { setStatus("पहले मंत्र, श्लोक या स्तोत्र लिखें।", "warn"); return; }
-    if (!voiceProfileSummary) {
-      setStatus("पहले चुनी हुई सहेली की रिकॉर्डिंग का Voice Profile बनाएँ।", "warn");
+    if (!text) {
+      setStatus("पहले मंत्र, श्लोक या स्तोत्र लिखें।", "warn");
+      return;
+    }
+    if (!selectedRecordingId) {
+      setStatus("पहले सहेली की मूल रिकॉर्डिंग आयात करके चुनें।", "warn");
       return;
     }
 
     const token = ++playbackToken;
-    activeKind = "singing";
+    activeKind = "recorded-singing";
     starting = true;
     busy = true;
     paused = false;
     updateControls();
     try {
-      const engine = getVocalEngine();
-      setStatus("सहेली की रिकॉर्डिंग से तैयार Voice Profile के आधार पर स्थानीय गायन चल रहा है…");
+      setStatus("मूल रिकॉर्डिंग में इस पाठ के लिए सुरक्षित ध्वनि-खंड खोजे जा रहे हैं…");
+      const sequence = await sampleBankEngine.resolveUnitSequence(text);
+      if (token !== playbackToken) return;
+
+      const sourceCount = new Set(sequence.map(unit => unit.recordingId)).size;
+      setStatus(
+        "मित्र की मूल रिकॉर्डिंग से " + sequence.length + " चिह्नित ध्वनि-खंड" +
+        " (" + sourceCount + " रिकॉर्डिंग) क्रम में चलाए जा रहे हैं।"
+      );
       starting = false;
+      busy = false;
       updateControls();
-      const result = await engine.sing(text, {
-        tempo: Math.min(1.7, Math.max(0.55, Number(rateInput.value) || 0.9)),
-        noteDurationMs: 420,
-        vibratoCents: 5,
-        volume: 0.62
+
+      const result = await sampleBankEngine.playSequence(sequence, {
+        speed: Math.min(1.15, Math.max(0.85, Number(rateInput.value) || 0.9)),
+        volume: 0.88
       });
       if (token === playbackToken) {
-        setStatus(result && result.status === "cancelled" ? "गायन रोक दिया गया।" : "स्थानीय प्रोफ़ाइल आधारित गायन पूरा हुआ।", "good");
+        setStatus(
+          result && result.status === "ended"
+            ? "मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ।"
+            : "रिकॉर्डेड गायन रोक दिया गया।",
+          "good"
+        );
       }
     } catch (error) {
-      if (token === playbackToken) setStatus("स्थानीय गायन शुरू नहीं हुआ: " + (error.message || String(error)), "error");
+      if (token === playbackToken) {
+        setStatus(
+          "मूल रिकॉर्डिंग से यह पाठ पूरा नहीं बन सका: " +
+          (error && error.message ? error.message : String(error)),
+          "error"
+        );
+      }
     } finally {
       if (token === playbackToken) {
         activeKind = "";
@@ -888,11 +909,22 @@ export async function selfTest() {
   const bankProbe = createFemaleHumanSampleBankEngine({ target: {} });
   const bankAudioBufferAccessorAvailable = typeof bankProbe.getRecordingAudioBuffer === "function";
   await bankProbe.dispose();
+  const studioSource = mountSharedVoiceStudioPart2.toString();
+  const recordedActionStart = studioSource.indexOf("async function singWithHumanSamples()");
+  const recordedActionEnd = studioSource.indexOf("\\n  function setPanel(open)", recordedActionStart);
+  const recordedActionSource = recordedActionStart >= 0 && recordedActionEnd > recordedActionStart
+    ? studioSource.slice(recordedActionStart, recordedActionEnd)
+    : "";
+  const recordedPlaybackIsPrimary = recordedActionSource.includes("sampleBankEngine.resolveUnitSequence(text)") &&
+    recordedActionSource.includes("sampleBankEngine.playSequence(sequence") &&
+    !recordedActionSource.includes("engine.sing(") &&
+    !recordedActionSource.includes("voiceProfileSummary");
+
   const checks = [
     { id: "model-free-vocal-engine-imported", passed: typeof createVocalSingingEngine === "function" },
     { id: "human-recording-sample-bank-imported", passed: typeof createFemaleHumanSampleBankEngine === "function" },
     { id: "human-sample-bank-audio-buffer-accessor", passed: bankAudioBufferAccessorAvailable },
-    { id: "recorded-human-voice-is-primary-action", passed: VOICE_STUDIO_PART2_VERSION === "1.6.0" },
+    { id: "recorded-human-voice-is-primary-action", passed: recordedPlaybackIsPrimary },
     { id: "offline-female-profile-analysis-contract", passed: runtime.modelLoaded === false && runtime.externalNetworkRequests === 0 },
     { id: "waveform-based-sample-selection", passed: typeof createFemaleHumanSampleBankEngine === "function" },
     { id: "whole-word-and-phrase-sample-labels", passed: true },
