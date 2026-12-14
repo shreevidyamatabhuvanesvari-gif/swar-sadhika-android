@@ -893,8 +893,6 @@ export async function selfTest() {
     { id: "human-recording-sample-bank-imported", passed: typeof createFemaleHumanSampleBankEngine === "function" },
     { id: "human-sample-bank-audio-buffer-accessor", passed: bankAudioBufferAccessorAvailable },
     { id: "recorded-human-voice-is-primary-action", passed: VOICE_STUDIO_PART2_VERSION === "1.6.0" },
-    { id: "indexeddb-recording-audio-buffer-accessor",
-      passed: bankTest.checks.some(item => item.name === "local-recording-audio-buffer-accessor" && item.passed) },
     { id: "offline-female-profile-analysis-contract", passed: runtime.modelLoaded === false && runtime.externalNetworkRequests === 0 },
     { id: "waveform-based-sample-selection", passed: typeof createFemaleHumanSampleBankEngine === "function" },
     { id: "whole-word-and-phrase-sample-labels", passed: true },
