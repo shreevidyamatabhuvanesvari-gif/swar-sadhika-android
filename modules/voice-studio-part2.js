@@ -316,6 +316,10 @@ export function mountSharedVoiceStudioPart2(options = {}) {
     });
     selectedRecordingId = recordings.some(item => item.id === previousSelection)
       ? previousSelection : (recordings[0] ? recordings[0].id : "");
+    if (selectedRecordingId !== previousSelection) {
+      voiceProfileSummary = null;
+      modelStatusNode.textContent = "रिकॉर्डिंग चयन बदल गया है। नई रिकॉर्डिंग का Voice Profile फिर से बनाएँ।";
+    }
     recordingSelect.value = selectedRecordingId;
     recordingSelect.disabled = recordings.length === 0;
     if (selectedRecordingId) await loadWaveform(selectedRecordingId);
@@ -772,6 +776,10 @@ export function mountSharedVoiceStudioPart2(options = {}) {
   audioFilesInput.addEventListener("change", () => void importAudioFiles());
   recordingSelect.addEventListener("change", () => {
     selectedRecordingId = recordingSelect.value;
+    voiceProfileSummary = null;
+    modelStatusNode.textContent = selectedRecordingId
+      ? "नई रिकॉर्डिंग चुनी गई है। इसका Voice Profile बनाएँ।"
+      : "अभी कोई ध्वनि-प्रोफ़ाइल तैयार नहीं है।";
     void loadWaveform(selectedRecordingId);
     updateControls();
   });
