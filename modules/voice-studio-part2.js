@@ -5,10 +5,9 @@
  */
 import { createVocalSingingEngine } from "./vocal-singing-engine-part2.js";
 import { createFemaleHumanSampleBankEngine, selfTest as femaleHumanSampleBankSelfTest } from "./female-human-sample-bank-engine-part2.js";
-import { createLocalOmniVoiceEngine, selfTest as localOmniVoiceSelfTest } from "./omnivoice-local-part2/local-voice-engine-part2.js";
 
-export const VOICE_STUDIO_PART2_VERSION = "1.5.0";
-const ENGINE_ID = "omnivoice-local-female-voice";
+export const VOICE_STUDIO_PART2_VERSION = "1.6.0";
+const ENGINE_ID = "model-free-vocal-singing";
 const GLOBAL_KEY = "__SwarSadhikaUniversalVoiceStudioPart2";
 const PANEL_ID = "swar-sadhika-universal-voice-studio-part2";
 
@@ -76,7 +75,7 @@ export function mountSharedVoiceStudioPart2(options = {}) {
   </style>
   <section class="panel" role="dialog" aria-label="मानवीय रिकॉर्डिंग आधारित संस्कृत गायन स्टूडियो" hidden>
     <header><h2>स्वर-साधिका · Voice Studio</h2><button class="close secondary" type="button" aria-label="बंद करें">✕</button></header>
-    <p class="small">सहेली की निजी रिकॉर्डिंग से स्थानीय voice cloning · हिंदी / संस्कृत पाठ · WebGPU मॉडल इस उपकरण पर डाउनलोड होगा; पाठ और आवाज़ बाहर अपलोड नहीं होंगे।</p>
+    <p class="small">सहेली की निजी रिकॉर्डिंग का स्थानीय, मॉडल-मुक्त ध्वनि-विश्लेषण और संस्कृत सुरबद्ध गायन। रिकॉर्डिंग इसी उपकरण के IndexedDB में रहती है।</p>
     <section class="bank" aria-label="मानवीय आवाज़ का स्थानीय Sample Bank">
       <h3>सहेली की रिकॉर्ड की गई आवाज़</h3>
       <p class="small">चारों MP3 इस उपकरण पर निजी IndexedDB में संग्रहित होंगी। रिकॉर्डिंग सार्वजनिक GitHub पर अपलोड नहीं होगी।</p>
@@ -84,19 +83,15 @@ export function mountSharedVoiceStudioPart2(options = {}) {
         <input class="audio-files" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" multiple>
       </label>
       <div class="bank-status status" role="status" aria-live="polite">स्थानीय Sample Bank जाँचा जा रहा है…</div>
-      <section class="voice-model" aria-label="सहेली की आवाज़ का स्थानीय मॉडल">
-        <h3>सहेली की आवाज़ तैयार करें — एक बार</h3>
-        <p class="small">अपनी रिकॉर्डिंग में से 3–30 सेकंड का स्पष्ट अंश चुनें। नीचे उस अंश में गाए गए शब्द हूबहू लिखें। यह पाठ voice reference को सही पहचानने के लिए आवश्यक है।</p>
+      <section class="voice-model" aria-label="सहेली की आवाज़ का स्थानीय ध्वनि-प्रोफ़ाइल">
+        <h3>सहेली की रिकॉर्डिंग का ध्वनि-प्रोफ़ाइल</h3>
+        <p class="small">चुनी हुई रिकॉर्डिंग के स्पष्ट गायन-अंश का स्थानीय विश्लेषण करें। कोई मॉडल या नेटवर्क डाउनलोड आवश्यक नहीं है।</p>
         <div class="grid-two">
-          <label>आवाज़-अंश आरम्भ (सेकंड)<input class="ref-start" type="number" min="0" step="0.1" value="0"></label>
-          <label>आवाज़-अंश समाप्ति (सेकंड)<input class="ref-end" type="number" min="3" max="30" step="0.1" value="12"></label>
+          <label>विश्लेषण आरम्भ (सेकंड)<input class="ref-start" type="number" min="0" step="0.1" value="0"></label>
+          <label>विश्लेषण समाप्ति (सेकंड)<input class="ref-end" type="number" min="0.5" step="0.1" value="8"></label>
         </div>
-        <label>चुने हुए आवाज़-अंश का सटीक पाठ
-          <textarea class="ref-transcript" maxlength="500" spellcheck="false" placeholder="रिकॉर्डिंग में इसी समय गाए गए शब्द यहाँ लिखें"></textarea>
-        </label>
-        <button class="prepare-voice primary" type="button">सहेली की आवाज़ का स्थानीय प्रोफ़ाइल तैयार करें</button>
-        <button class="approve-model secondary" type="button" hidden>मॉडल डाउनलोड की अनुमति दें</button>
-        <p class="small model-status" role="status" aria-live="polite">प्रोफ़ाइल अभी तैयार नहीं है। आवाज़ encoder लगभग 622 MB है; मुख्य speech model और decoder लगभग 1.2 GB हैं। ये फ़ाइलें केवल इस उपकरण पर डाउनलोड होंगी।</p>
+        <button class="prepare-voice primary" type="button">चुनी रिकॉर्डिंग का Voice Profile बनाएँ</button>
+        <p class="small model-status" role="status" aria-live="polite">अभी कोई ध्वनि-प्रोफ़ाइल तैयार नहीं है।</p>
       </section>
       <label>रिकॉर्डिंग चुनें
         <select class="recording-select"><option value="">पहले रिकॉर्डिंग आयात करें</option></select>
@@ -178,11 +173,10 @@ export function mountSharedVoiceStudioPart2(options = {}) {
   const approveModelButton = q(".approve-model");
   const referenceStartInput = q(".ref-start");
   const referenceEndInput = q(".ref-end");
-  const referenceTranscriptInput = q(".ref-transcript");
   const modelStatusNode = q(".model-status");
 
   let vocalEngine = null;
-  let localVoiceEngine = null;
+  let voiceProfileSummary = null;
   const sampleBankEngine = createFemaleHumanSampleBankEngine({ target: win });
   let selectedRecordingId = "";
   let selectedRecordingDuration = 0;
@@ -494,55 +488,61 @@ export function mountSharedVoiceStudioPart2(options = {}) {
     }
   }
 
-  function getLocalVoiceEngine() {
-    if (!localVoiceEngine) {
-      localVoiceEngine = createLocalOmniVoiceEngine({
-        sampleBank: sampleBankEngine,
-        onProgress: message => {
-          const detail = message && (message.detail || message.message || message.stage);
-          if (detail) modelStatusNode.textContent = String(detail);
-        },
-        onDownloadPlan: plan => {
-          approveModelButton.hidden = false;
-          modelStatusNode.textContent = "मॉडल डाउनलोड के लिए " +
-            (plan.totalBytes ? (plan.totalBytes / 1e9).toFixed(2) + " GB" : "आवश्यक फ़ाइलें") +
-            " की अनुमति दें। डाउनलोड इसी उपकरण पर रहेगा।";
-        }
-      });
-    }
-    return localVoiceEngine;
-  }
-
   async function prepareFriendVoice() {
     if (disposed || busy || activeKind) return;
-    if (!selectedRecordingId) { modelStatusNode.textContent = "पहले सहेली की रिकॉर्डिंग चुनें।"; return; }
-    const transcript = referenceTranscriptInput.value.trim();
-    if (!transcript) {
-      modelStatusNode.textContent = "चुने हुए 3–30 सेकंड के अंश का सटीक पाठ लिखें।";
-      referenceTranscriptInput.focus();
+    if (!selectedRecordingId) {
+      modelStatusNode.textContent = "पहले सहेली की मूल रिकॉर्डिंग चुनें।";
       return;
     }
+
+    const startSeconds = Math.max(0, Number(referenceStartInput.value) || 0);
+    const endSeconds = Math.max(0, Number(referenceEndInput.value) || 0);
+    if (!(endSeconds > startSeconds)) {
+      modelStatusNode.textContent = "विश्लेषण का समाप्ति समय, आरम्भ समय से आगे होना चाहिए।";
+      return;
+    }
+    if (endSeconds - startSeconds < 0.5) {
+      modelStatusNode.textContent = "कम-से-कम 0.5 सेकंड का स्पष्ट गायन-अंश चुनें।";
+      return;
+    }
+
     activeKind = "voice-preparation";
     busy = true;
     starting = true;
     updateControls();
     try {
-      modelStatusNode.textContent = "सहेली की रिकॉर्डिंग से voice profile तैयार हो रही है… encoder लगभग 622 MB डाउनलोड हो सकता है।";
-      const profile = await getLocalVoiceEngine().prepareReference({
+      modelStatusNode.textContent = "IndexedDB से मूल रिकॉर्डिंग पढ़कर स्थानीय ध्वनि-विश्लेषण चल रहा है…";
+      const audioBuffer = await sampleBankEngine.getRecordingAudioBuffer(selectedRecordingId);
+      if (endSeconds > audioBuffer.duration) {
+        throw new RangeError("विश्लेषण का समाप्ति समय रिकॉर्डिंग की कुल अवधि से आगे है।");
+      }
+      const engine = getVocalEngine();
+      const profile = engine.analyzeVoiceProfile(audioBuffer, { startSeconds, endSeconds });
+      voiceProfileSummary = Object.freeze({
         recordingId: selectedRecordingId,
-        transcript,
-        startSeconds: Number(referenceStartInput.value),
-        endSeconds: Number(referenceEndInput.value),
-        profileName: "सहेली की आवाज़"
+        recordingName: (await sampleBankEngine.listRecordings()).find(item => item.id === selectedRecordingId)?.name || "चुनी रिकॉर्डिंग",
+        medianF0Hz: profile.medianF0Hz,
+        lowF0Hz: profile.lowF0Hz,
+        highF0Hz: profile.highF0Hz,
+        periodicity: profile.periodicity,
+        spectralCentroidHz: profile.spectralCentroidHz,
+        analyzedDurationSeconds: profile.analyzedDurationSeconds
       });
-      modelStatusNode.textContent = "सहेली की आवाज़ का स्थानीय प्रोफ़ाइल तैयार है · " +
-        profile.durationSeconds.toFixed(1) + " सेकंड · " + profile.tokenCount + " audio tokens";
-      setStatus("सहेली की आवाज़ तैयार है। अब टेक्स्ट बॉक्स में कोई मंत्र, श्लोक या स्तोत्र लिखकर पाठ करें।", "good");
+      modelStatusNode.textContent =
+        "स्थानीय Voice Profile तैयार · औसत F0 " + profile.medianF0Hz.toFixed(1) +
+        " Hz · पिच सीमा " + profile.lowF0Hz.toFixed(1) + "–" +
+        profile.highF0Hz.toFixed(1) + " Hz · " +
+        profile.analyzedDurationSeconds.toFixed(1) + " सेकंड का विश्लेषण।";
+      setStatus("सहेली की रिकॉर्डिंग का ध्वनि-प्रोफ़ाइल तैयार है। अब सुरबद्ध गायन परीक्षण किया जा सकता है।", "good");
     } catch (error) {
-      modelStatusNode.textContent = "आवाज़ प्रोफ़ाइल तैयार नहीं हुई: " + (error.message || String(error));
-      setStatus("Voice profile त्रुटि: " + (error.message || String(error)), "error");
+      voiceProfileSummary = null;
+      modelStatusNode.textContent = "स्थानीय ध्वनि-प्रोफ़ाइल तैयार नहीं हुई: " + (error.message || String(error));
+      setStatus("Voice Profile त्रुटि: " + (error.message || String(error)), "error");
     } finally {
-      activeKind = ""; starting = false; busy = false; updateControls();
+      activeKind = "";
+      starting = false;
+      busy = false;
+      updateControls();
     }
   }
 
@@ -550,22 +550,41 @@ export function mountSharedVoiceStudioPart2(options = {}) {
     if (disposed || busy || activeKind) return;
     const text = textInput.value.trim();
     if (!text) { setStatus("पहले मंत्र, श्लोक या स्तोत्र लिखें।", "warn"); return; }
+    if (!voiceProfileSummary) {
+      setStatus("पहले चुनी हुई सहेली की रिकॉर्डिंग का Voice Profile बनाएँ।", "warn");
+      return;
+    }
+
     const token = ++playbackToken;
-    activeKind = "model-speech"; starting = true; busy = true; updateControls();
+    activeKind = "singing";
+    starting = true;
+    busy = true;
+    paused = false;
+    updateControls();
     try {
-      setStatus("सहेली की आवाज़ में पाठ तैयार हो रहा है… पहली बार मॉडल डाउनलोड हो सकता है।");
-      starting = false; busy = false; updateControls();
-      const result = await getLocalVoiceEngine().speak(text, {
-        language: /[\u0900-\u097f]/.test(text) ? "sa" : "hi",
-        tempo: Number(rateInput.value) || 0.9,
-        qualitySteps: 24
+      const engine = getVocalEngine();
+      setStatus("सहेली की रिकॉर्डिंग से तैयार Voice Profile के आधार पर स्थानीय गायन चल रहा है…");
+      starting = false;
+      updateControls();
+      const result = await engine.sing(text, {
+        tempo: Math.min(1.7, Math.max(0.55, Number(rateInput.value) || 0.9)),
+        noteDurationMs: 420,
+        vibratoCents: 5,
+        volume: 0.62
       });
-      if (token === playbackToken) setStatus("सहेली की आवाज़ में पाठ पूरा हुआ · " +
-        result.durationSeconds.toFixed(1) + " सेकंड", "good");
+      if (token === playbackToken) {
+        setStatus(result && result.status === "cancelled" ? "गायन रोक दिया गया।" : "स्थानीय प्रोफ़ाइल आधारित गायन पूरा हुआ।", "good");
+      }
     } catch (error) {
-      if (token === playbackToken) setStatus("सहेली की आवाज़ में पाठ शुरू नहीं हुआ: " + (error.message || String(error)), "error");
+      if (token === playbackToken) setStatus("स्थानीय गायन शुरू नहीं हुआ: " + (error.message || String(error)), "error");
     } finally {
-      if (token === playbackToken) { activeKind = ""; starting = false; busy = false; updateControls(); }
+      if (token === playbackToken) {
+        activeKind = "";
+        starting = false;
+        busy = false;
+        paused = false;
+        updateControls();
+      }
     }
   }
 
@@ -644,7 +663,6 @@ export function mountSharedVoiceStudioPart2(options = {}) {
       const engine = getVocalEngine();
       const rate = Number(rateInput.value) || 0.90;
       const result = await engine.sing(text, {
-        baseFrequency: 246.94,
         tempo: Math.min(1.7, Math.max(0.55, rate)),
         noteDurationMs: 420,
         vibratoCents: 5,
@@ -821,12 +839,9 @@ export function mountSharedVoiceStudioPart2(options = {}) {
         modelLoaded: false,
         externalNetworkRequests: 0
       }),
-      localVoiceModel: localVoiceEngine ? localVoiceEngine.getStatus() : Object.freeze({
-        version: "0.1.0", ready: false, referenceReady: false,
-        model: "OmniVoice", backend: "WebGPU", remoteInference: false
-      }),
+      voiceProfile: voiceProfileSummary,
       getSampleBankStatus: () => sampleBankEngine.getStatus(),
-      modelLoaded: Boolean(localVoiceEngine && localVoiceEngine.getStatus().ready),
+      modelLoaded: false,
       externalNetworkRequests: 0
     }),
     dispose
@@ -843,7 +858,6 @@ export function mountSharedVoiceStudioPart2(options = {}) {
       try { unsubscribe(); } catch (_) {}
     }
     if (vocalEngine) void vocalEngine.dispose().catch(() => {});
-    if (localVoiceEngine) void localVoiceEngine.destroy().catch(() => {});
     void sampleBankEngine.dispose().catch(() => {});
     host.remove();
     if (win[GLOBAL_KEY] === api) {
