@@ -1,5 +1,11 @@
-import { createFemaleVocalTractEngine } from "./female-vocal-tract-engine-part2.js";
+import { createFemaleVocalTractEngine, getFemaleVocalTractAreaProfile } from "./female-vocal-tract-engine-part2.js";
 import { createFemaleVoiceCharacterEngine } from "./female-voice-character-engine-part2.js";
+import {
+  analyzeFemaleVoiceProfile,
+  normalizeFemaleVoiceProfile,
+  FEMALE_VOICE_PROFILE_ANALYZER_VERSION,
+  selfTest as femaleVoiceProfileAnalyzerSelfTest
+} from "./female-voice-profile-analyzer-part2.js";
 
 /* Swar-Sadhika — Human Vocal Source-Filter Singing Engine (Part 2)
  * Version 0.8.0: LF source-filter, vocal-tract waveguide and model-free female
@@ -362,6 +368,7 @@ export function createVocalSingingEngine(options = {}) {
   let voiceCharacterEngine = null;
   let voiceCharacterFailure = "";
   let voiceCharacterStatus = null;
+  let voiceProfile = null;
   const listeners = new Map();
 
   function emit(type, detail = {}) {
@@ -445,19 +452,25 @@ export function createVocalSingingEngine(options = {}) {
 
   function createPlan(text, inputOptions = {}) {
     const events = tokenizeSanskritForSinging(text);
+    const activeVoiceProfile = normalizeFemaleVoiceProfile(inputOptions.voiceProfile) || voiceProfile;
+    const sourceSettings = activeVoiceProfile ? activeVoiceProfile.sourceSettings : null;
     const melody = Array.isArray(inputOptions.melody) && inputOptions.melody.length
       ? inputOptions.melody.map(value => safeNumber(value, 0, -12, 12))
       : DEFAULT_MELODY;
-    const baseFrequency = safeNumber(inputOptions.baseFrequency, 261.63, 170, 390);
+    const baseFrequency = safeNumber(inputOptions.baseFrequency,
+      activeVoiceProfile ? activeVoiceProfile.medianF0Hz : 261.63, 170, 390);
     const tempo = safeNumber(inputOptions.tempo, 1, 0.55, 1.7);
     const baseDuration = safeNumber(inputOptions.noteDurationMs, 420, 180, 900) / 1000 / tempo;
-    const humanizeCents = safeNumber(inputOptions.humanizeCents, 1.8, 0, 5);
+    const humanizeCents = safeNumber(inputOptions.humanizeCents,
+      sourceSettings ? sourceSettings.humanizeCents : 1.8, 0, 5);
     const consonantDuration = safeNumber(inputOptions.finalConsonantDurationMs, 72, 35, 150) / 1000;
-    const spectralTilt = safeNumber(inputOptions.spectralTilt, 1.12, 0.9, 1.55);
+    const spectralTilt = safeNumber(inputOptions.spectralTilt,
+      sourceSettings ? sourceSettings.spectralTilt : 1.12, 0.9, 1.55);
     const openQuotient = safeNumber(inputOptions.openQuotient, 0.62, 0.48, 0.82);
     const peakRatio = safeNumber(inputOptions.peakRatio, 0.44, 0.36, 0.49);
     const glottalDamping = safeNumber(inputOptions.glottalDamping, 2.15, 0.7, 4.5);
-    const breathiness = safeNumber(inputOptions.breathiness, 0.045, 0, 0.16);
+    const breathiness = safeNumber(inputOptions.breathiness,
+      sourceSettings ? sourceSettings.breathiness : 0.045, 0, 0.16);
     let syllableIndex = 0;
     let duration = 0;
     let previousVowel = null;
@@ -522,6 +535,7 @@ export function createVocalSingingEngine(options = {}) {
       glottalSourceModel: "lf-parameterized-differentiated-glottal-flow",
       vocalTractModel: "dynamic-parallel-formant-resonators",
       voiceQuality: Object.freeze({ spectralTilt, openQuotient, peakRatio, glottalDamping, breathiness, humanizeCents }),
+      voiceProfile: activeVoiceProfile,
       sourceOscillators: 1,
       accompaniment: false,
       modelLoaded: false
@@ -649,15 +663,17 @@ export function createVocalSingingEngine(options = {}) {
       run.nodes.push(formantSum, voiceEnvelope);
       voiceEnvelope.gain.setValueAtTime(0.0001, run.startTime);
       const formantWeights = [0.78, 0.64, 0.38, 0.19];
+      const voiceResonanceScale = plan.voiceProfile ? plan.voiceProfile.resonanceScale : [1, 1, 1, 1];
+      const voiceFormantGainScale = plan.voiceProfile ? plan.voiceProfile.formantGainScale : [1, 1, 1, 1];
       const formantFilters = [0, 1, 2, 3].map(index => {
         const filter = audio.createBiquadFilter();
         const branchGain = audio.createGain();
         const defaults = [600, 1200, 2600, 3800];
         const bandwidths = [130, 170, 260, 360];
         filter.type = "bandpass";
-        filter.frequency.setValueAtTime(defaults[index], run.startTime);
+        filter.frequency.setValueAtTime(defaults[index] * (1 + (voiceResonanceScale[index] - 1) * 0.35), run.startTime);
         filter.Q.setValueAtTime(defaults[index] / bandwidths[index], run.startTime);
-        branchGain.gain.setValueAtTime(formantWeights[index], run.startTime);
+        branchGain.gain.setValueAtTime(formantWeights[index] * voiceFormantGainScale[index], run.startTime);
         run.nodes.push(filter, branchGain);
         if (!vocalTractEngine) radiationFilter.connect(filter).connect(branchGain).connect(formantSum);
         return { filter, branchGain };
@@ -772,7 +788,25 @@ export function createVocalSingingEngine(options = {}) {
         const nextEvent = plan.events[eventIndex + 1] || null;
         const profile = VOWEL_PROFILES[event.vowel] || VOWEL_PROFILES.a;
         const priorProfile = previousProfile || profile;
-        if (vocalTractEngine) vocalTractEngine.setVowelAtTime(event.vowel, cursor + Math.min(0.040, event.duration * 0.15));
+        if (vocalTractEngine) {
+          const articulationTime = cursor + Math.min(0.040, event.duration * 0.15);
+          vocalTractEngine.setVowelAtTime(event.vowel, articulationTime);
+          if (plan.voiceProfile && typeof vocalTractEngine.setAreaProfileAtTime === "function") {
+            const baseAreas = getFemaleVocalTractAreaProfile(event.vowel);
+            const resonance = plan.voiceProfile.resonanceScale;
+            const profiledAreas = Array.from(baseAreas, (area, section) => {
+              const position = section / Math.max(1, baseAreas.length - 1);
+              const scaledIndex = position * (resonance.length - 1);
+              const lower = Math.floor(scaledIndex);
+              const upper = Math.min(resonance.length - 1, lower + 1);
+              const blend = scaledIndex - lower;
+              const measuredScale = resonance[lower] * (1 - blend) + resonance[upper] * blend;
+              const blendedScale = 1 + (measuredScale - 1) * 0.35;
+              return clamp(area / (blendedScale * blendedScale), 0.08, 8);
+            });
+            vocalTractEngine.setAreaProfileAtTime(profiledAreas, articulationTime);
+          }
+        }
         const noteEnd = cursor + event.duration;
         const noise = event.onsetNoise;
         const onsetDelay = noise
@@ -788,8 +822,10 @@ export function createVocalSingingEngine(options = {}) {
 
         const formantGlide = Math.min(0.13, Math.max(0.045, event.duration * 0.27));
         formantFilters.forEach((branch, formantIndex) => {
-          const from = priorProfile.formants[formantIndex];
-          const to = Math.min(profile.formants[formantIndex], audio.sampleRate * 0.46);
+          const from = priorProfile.formants[formantIndex] *
+            (1 + (voiceResonanceScale[formantIndex] - 1) * 0.35);
+          const to = Math.min(profile.formants[formantIndex] *
+            (1 + (voiceResonanceScale[formantIndex] - 1) * 0.35), audio.sampleRate * 0.46);
           branch.filter.frequency.setValueAtTime(from, vowelStart);
           if (Math.abs(to - from) > 1) branch.filter.frequency.linearRampToValueAtTime(to, vowelStart + formantGlide);
           const bandwidth = profile.bandwidths[formantIndex];
@@ -921,9 +957,27 @@ export function createVocalSingingEngine(options = {}) {
     };
   }
 
+  function setVoiceProfile(profile) {
+    const normalized = normalizeFemaleVoiceProfile(profile);
+    if (!normalized) throw new TypeError("मान्य Female Voice Profile आवश्यक है।");
+    voiceProfile = normalized;
+    emit("voiceprofile", { profile: voiceProfile });
+    return voiceProfile;
+  }
+
+  function analyzeVoiceProfile(source, analysisOptions = {}) {
+    return setVoiceProfile(analyzeFemaleVoiceProfile(source, analysisOptions));
+  }
+
+  function getVoiceProfile() {
+    return voiceProfile;
+  }
+
   function getStatus() {
     return Object.freeze({
       version: VOCAL_SINGING_ENGINE_VERSION,
+      voiceProfileAvailable: Boolean(voiceProfile),
+      voiceProfileAnalyzerVersion: FEMALE_VOICE_PROFILE_ANALYZER_VERSION,
       engineId: SWR_VOCAL_SINGING_ENGINE_ID,
       state,
       ready: !disposed,
@@ -944,6 +998,12 @@ export function createVocalSingingEngine(options = {}) {
       sourceOscillatorsPerPhrase: 1,
       modelLoaded: false,
       externalNetworkRequests: 0,
+      voiceProfileAvailable: Boolean(voiceProfile),
+      voiceProfileSummary: voiceProfile ? Object.freeze({
+        medianF0Hz: voiceProfile.medianF0Hz,
+        periodicity: voiceProfile.periodicity,
+        spectralCentroidHz: voiceProfile.spectralCentroidHz
+      }) : null,
       accompaniment: false,
       voiceOnly: true,
       audioContextState: context ? context.state : "not-created"
@@ -975,6 +1035,9 @@ export function createVocalSingingEngine(options = {}) {
     version: VOCAL_SINGING_ENGINE_VERSION,
     engineId: SWR_VOCAL_SINGING_ENGINE_ID,
     prepareText: createPlan,
+    analyzeVoiceProfile,
+    setVoiceProfile,
+    getVoiceProfile,
     sing,
     pause,
     resume,
@@ -997,6 +1060,8 @@ export function selfTest() {
   add("danda-phrase-pause", simple.some(event => event.type === "pause" && event.reason === "sentence"));
   add("female-vocal-tract-engine-import", typeof createFemaleVocalTractEngine === "function");
   add("female-voice-character-engine-import", typeof createFemaleVoiceCharacterEngine === "function");
+  add("female-voice-profile-analyzer-import", typeof analyzeFemaleVoiceProfile === "function");
+  add("female-voice-profile-analyzer-self-test", femaleVoiceProfileAnalyzerSelfTest().status === "PASSED");
   add("female-waveguide-connection-contract", typeof createFemaleVocalTractEngine === "function" &&
     cHasWaveguideConnection());
   add("model-free-voice-only-contract", VOCAL_SINGING_ENGINE_VERSION === "0.8.0" &&
