@@ -409,14 +409,22 @@ export function createFemaleHumanSampleBankEngine(options = {}) {
 
   async function getRecordingBuffer(recordingId) {
     assertActive();
-    if (sourceBuffers.has(recordingId)) return sourceBuffers.get(recordingId);
+    const key = String(recordingId || "");
+    if (!key) throw new TypeError("Recording ID आवश्यक है।");
+    if (sourceBuffers.has(key)) return sourceBuffers.get(key);
 
-    const stored = await getRecordingBlob(recordingId);
+    const stored = await getRecordingBlob(key);
     const audioContext = await getAudioContext();
     const bytes = await stored.blob.arrayBuffer();
     const decoded = await audioContext.decodeAudioData(bytes.slice(0));
-    sourceBuffers.set(recordingId, decoded);
+    sourceBuffers.set(key, decoded);
     return decoded;
+  }
+
+  // Read-only consumer contract: callers may inspect the returned AudioBuffer
+  // but must not alter its channels. The cached buffer is also used for playback.
+  async function getRecordingAudioBuffer(recordingId) {
+    return getRecordingBuffer(recordingId);
   }
 
   async function createUnit(options = {}) {
@@ -748,6 +756,7 @@ export function createFemaleHumanSampleBankEngine(options = {}) {
     deleteUnit,
     deleteRecording,
     getRecordingBlob,
+    getRecordingAudioBuffer,
     playUnit,
     playRecording,
     resolveUnitSequence,
@@ -779,6 +788,10 @@ export async function selfTest() {
     RECORDINGS_STORE === "recordings" && UNITS_STORE === "units");
   add("recorded-source-selection-contract",
     typeof createFemaleHumanSampleBankEngine === "function");
+  const accessorProbe = createFemaleHumanSampleBankEngine({ target: {} });
+  add("local-recording-audio-buffer-accessor",
+    typeof accessorProbe.getRecordingAudioBuffer === "function");
+  await accessorProbe.dispose();
   const phraseUnits = [
     { id: "whole", recordingId: "track-a", akshara: "ॐ नमः शिवाय", durationSeconds: 2.8 },
     { id: "om", recordingId: "track-a", akshara: "ॐ", durationSeconds: 0.7 },
