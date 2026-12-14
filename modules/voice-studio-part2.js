@@ -911,7 +911,7 @@ export async function selfTest() {
   await bankProbe.dispose();
   const studioSource = mountSharedVoiceStudioPart2.toString();
   const recordedActionStart = studioSource.indexOf("async function singWithHumanSamples()");
-  const recordedActionEnd = studioSource.indexOf("\\n  function setPanel(open)", recordedActionStart);
+  const recordedActionEnd = studioSource.indexOf("\n  function setPanel(open)", recordedActionStart);
   const recordedActionSource = recordedActionStart >= 0 && recordedActionEnd > recordedActionStart
     ? studioSource.slice(recordedActionStart, recordedActionEnd)
     : "";
