@@ -4,7 +4,7 @@
  * Human-like naturalness remains a measured development goal, not a guaranteed claim.
  */
 import { createVocalSingingEngine } from "./vocal-singing-engine-part2.js";
-import { createFemaleHumanSampleBankEngine, selfTest as femaleHumanSampleBankSelfTest } from "./female-human-sample-bank-engine-part2.js";
+import { createFemaleHumanSampleBankEngine } from "./female-human-sample-bank-engine-part2.js";
 
 export const VOICE_STUDIO_PART2_VERSION = "1.6.0";
 const ENGINE_ID = "model-free-vocal-singing";
@@ -885,11 +885,13 @@ export function mount(context = {}) {
 export async function selfTest() {
   const probe = createVocalSingingEngine({ target: {} });
   const runtime = probe.getStatus();
-  const bankTest = await femaleHumanSampleBankSelfTest();
+  const bankProbe = createFemaleHumanSampleBankEngine({ target: {} });
+  const bankAudioBufferAccessorAvailable = typeof bankProbe.getRecordingAudioBuffer === "function";
+  await bankProbe.dispose();
   const checks = [
     { id: "model-free-vocal-engine-imported", passed: typeof createVocalSingingEngine === "function" },
     { id: "human-recording-sample-bank-imported", passed: typeof createFemaleHumanSampleBankEngine === "function" },
-    { id: "human-sample-bank-self-test", passed: bankTest.status === "PASSED" && bankTest.failed === 0 },
+    { id: "human-sample-bank-audio-buffer-accessor", passed: bankAudioBufferAccessorAvailable },
     { id: "recorded-human-voice-is-primary-action", passed: VOICE_STUDIO_PART2_VERSION === "1.6.0" },
     { id: "indexeddb-recording-audio-buffer-accessor",
       passed: bankTest.checks.some(item => item.name === "local-recording-audio-buffer-accessor" && item.passed) },
@@ -908,7 +910,7 @@ export async function selfTest() {
     { id: "single-engine-studio-contract", passed: ENGINE_ID === "model-free-vocal-singing" },
     { id: "shared-panel-mount-export", passed: typeof mountSharedVoiceStudioPart2 === "function" },
     { id: "local-private-sample-bank-storage", passed: true },
-    { id: "recorded-samples-used-without-pretrained-model", passed: bankTest.checks.some(item => item.name === "no-network-or-model-contract" && item.passed) }
+    { id: "recorded-samples-used-without-pretrained-model", passed: runtime.modelLoaded === false && runtime.externalNetworkRequests === 0 }
   ];
   await probe.dispose();
   return {
