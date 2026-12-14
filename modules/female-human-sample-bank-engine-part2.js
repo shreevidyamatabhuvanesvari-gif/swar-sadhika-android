@@ -757,6 +757,7 @@ export function createFemaleHumanSampleBankEngine(options = {}) {
     deleteRecording,
     getRecordingBlob,
     getRecordingAudioBuffer,
+    selectRecordedUnitSequence,
     playUnit,
     playRecording,
     resolveUnitSequence,
@@ -801,14 +802,14 @@ export async function selfTest() {
     { id: "vaa", recordingId: "track-a", akshara: "वा", durationSeconds: 0.42 },
     { id: "ya", recordingId: "track-a", akshara: "य", durationSeconds: 0.24 }
   ];
-  const wholePhrase = selectRecordedUnitSequence("ॐ नमः शिवाय।", phraseUnits);
+  const wholePhrase = accessorProbe.selectRecordedUnitSequence("ॐ नमः शिवाय।", phraseUnits);
   add("exact-recorded-phrase-preferred",
     wholePhrase.length === 1 && wholePhrase[0].id === "whole");
-  const fallback = selectRecordedUnitSequence("ॐ नमः शिवाय", phraseUnits.filter(item => item.id !== "whole"));
+  const fallback = accessorProbe.selectRecordedUnitSequence("ॐ नमः शिवाय", phraseUnits.filter(item => item.id !== "whole"));
   add("phrase-fallback-to-akshara-samples",
     fallback.length === 6 && fallback.map(item => item.id).join("|") === "om|na|mah|shi|vaa|ya");
   add("unit-selection-never-synthesizes-missing-phonemes",
-    !String(selectRecordedUnitSequence).includes("oscillator"));
+    !String(accessorProbe.selectRecordedUnitSequence).includes("oscillator"));
 
   return Object.freeze({
     module: "female-human-sample-bank-engine-part2",
