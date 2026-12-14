@@ -439,18 +439,26 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
 
     await host.locator(".wave-hint").waitFor({ state: "visible" });
     await host.locator(".unit-start").fill("0.20");
-    await host.locator(".unit-end").fill("3.80");
-    await host.locator(".unit-label").fill(phrase);
+    await host.locator(".unit-end").fill("1.90");
+    await host.locator(".unit-label").fill("ॐ नमः");
     await host.locator(".unit-save").click();
     await waitForBankText("का रिकॉर्ड किया हुआ नमूना");
-    milestones.push("waveform-selection-and-whole-mantra-annotation-saved");
 
-    const savedUnit = host.locator(".unit-list .bank-item").filter({ hasText: phrase });
-    await savedUnit.waitFor({ state: "visible" });
-    if (await savedUnit.count() !== 1) {
-      fail("Expected exactly one complete-mantra recording unit in the Voice Studio list.");
+    await host.locator(".unit-start").fill("2.10");
+    await host.locator(".unit-end").fill("3.80");
+    await host.locator(".unit-label").fill("शिवाय");
+    await host.locator(".unit-save").click();
+    await waitForBankText("का रिकॉर्ड किया हुआ नमूना");
+    milestones.push("two-segment-mantra-annotations-saved");
+
+    const savedFirst = host.locator(".unit-list .bank-item").filter({ hasText: "ॐ नमः" });
+    const savedSecond = host.locator(".unit-list .bank-item").filter({ hasText: "शिवाय" });
+    await savedFirst.waitFor({ state: "visible" });
+    await savedSecond.waitFor({ state: "visible" });
+    if (await host.locator(".unit-list .bank-item").count() !== 2) {
+      fail("Expected exactly two annotated recording segments for the test mantra.");
     }
-    milestones.push("saved-mantra-unit-visible-in-studio");
+    milestones.push("two-recorded-mantra-segments-visible-in-studio");
 
     // Reload the actual app origin to verify that the original Blob and annotation
     // survive a page restart, then invoke recorded-unit playback from the UI.
@@ -459,7 +467,7 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
     const reloadedHost = page.locator(hostSelector);
     await reloadedHost.locator(".launch").click();
     await reloadedHost.locator(".panel:not([hidden])").waitFor({ state: "visible" });
-    await waitForBankText("1 निजी रिकॉर्डिंग · 1 चिह्नित अक्षर-नमूने इस उपकरण में सुरक्षित हैं।");
+    await waitForBankText("1 निजी रिकॉर्डिंग · 2 चिह्नित अक्षर-नमूने इस उपकरण में सुरक्षित हैं।");
     milestones.push("recording-and-annotation-restored-after-page-reload");
 
     const moduleReport = await page.evaluate(async () => {
@@ -504,18 +512,19 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
       const root = host && host.shadowRoot;
       const status = root && root.querySelector(".status");
       return Boolean(status &&
-        status.textContent.includes("मित्र की मूल रिकॉर्डिंग से 1 चिह्नित ध्वनि-खंड"));
+        status.textContent.includes("मित्र की मूल रिकॉर्डिंग से 2 चिह्नित ध्वनि-खंड") &&
+        status.textContent.includes("1 जोड़ पर Equal-Power Crossfade"));
     }, { selector: hostSelector }, { timeout: TEST_TIMEOUT_MS });
-    milestones.push("recorded-phrase-resolved-from-persisted-sample-bank");
+    milestones.push("two-recorded-segments-resolved-and-crossfade-confirmed");
 
     await page.waitForFunction(({ selector }) => {
       const host = document.querySelector(selector);
       const root = host && host.shadowRoot;
       const status = root && root.querySelector(".status");
       return Boolean(status &&
-        status.textContent.includes("मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ।"));
+        status.textContent.includes("मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ 1 crossfade"));
     }, { selector: hostSelector }, { timeout: TEST_TIMEOUT_MS });
-    milestones.push("original-recording-playback-completed-in-chromium");
+    milestones.push("two-segment-original-recording-playback-completed-in-chromium");
 
     const browserReport = await page.evaluate(() => ({
       userAgent: navigator.userAgent,
