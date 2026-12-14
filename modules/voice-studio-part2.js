@@ -580,9 +580,11 @@ export function mountSharedVoiceStudioPart2(options = {}) {
       if (token !== playbackToken) return;
 
       const sourceCount = new Set(sequence.map(unit => unit.recordingId)).size;
+      const expectedCrossfades = Math.max(0, sequence.length - 1);
       setStatus(
         "मित्र की मूल रिकॉर्डिंग से " + sequence.length + " चिह्नित ध्वनि-खंड" +
-        " (" + sourceCount + " रिकॉर्डिंग) क्रम में चलाए जा रहे हैं।"
+        " (" + sourceCount + " रिकॉर्डिंग) क्रम में चलाए जा रहे हैं · " +
+        expectedCrossfades + " जोड़ पर Equal-Power Crossfade।"
       );
       starting = false;
       busy = false;
@@ -593,9 +595,13 @@ export function mountSharedVoiceStudioPart2(options = {}) {
         volume: 0.88
       });
       if (token === playbackToken) {
+        const crossfadeSummary = result && result.crossfadesApplied
+          ? " · " + result.crossfadesApplied + " crossfade (" +
+            result.crossfadeDurationsMs.join(", ") + " ms)"
+          : "";
         setStatus(
           result && result.status === "ended"
-            ? "मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ।"
+            ? "मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ" + crossfadeSummary + "।"
             : "रिकॉर्डेड गायन रोक दिया गया।",
           "good"
         );
@@ -924,6 +930,8 @@ export async function selfTest() {
   const recordedPlaybackIsPrimary = recordedActionSource.includes("sampleBankEngine.preparePlayback()") &&
     recordedActionSource.includes("sampleBankEngine.resolveUnitSequence(text)") &&
     recordedActionSource.includes("sampleBankEngine.playSequence(sequence") &&
+    recordedActionSource.includes("result.crossfadesApplied") &&
+    recordedActionSource.includes("result.crossfadeDurationsMs") &&
     !recordedActionSource.includes("engine.sing(") &&
     !recordedActionSource.includes("voiceProfileSummary");
 
