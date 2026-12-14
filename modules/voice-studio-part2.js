@@ -170,7 +170,6 @@ export function mountSharedVoiceStudioPart2(options = {}) {
   const waveformHint = q(".wave-hint");
   const bankSingButton = q(".bank-sing");
   const prepareVoiceButton = q(".prepare-voice");
-  const approveModelButton = q(".approve-model");
   const referenceStartInput = q(".ref-start");
   const referenceEndInput = q(".ref-end");
   const modelStatusNode = q(".model-status");
@@ -604,10 +603,9 @@ export function mountSharedVoiceStudioPart2(options = {}) {
     playButton.disabled = busy || hasPlayback;
     bankSingButton.disabled = busy || hasPlayback;
     prepareVoiceButton.disabled = busy || hasPlayback || !selectedRecordingId;
-    approveModelButton.disabled = busy || !hasPlayback;
-    pauseButton.disabled = activeKind === "model-speech" || busy || !hasPlayback || starting || paused;
-    resumeButton.disabled = activeKind === "model-speech" || busy || !hasPlayback || starting || !paused;
-    stopButton.disabled = activeKind === "model-speech" || busy || !hasPlayback || starting;
+    pauseButton.disabled = busy || !hasPlayback || starting || paused;
+    resumeButton.disabled = busy || !hasPlayback || starting || !paused;
+    stopButton.disabled = busy || !hasPlayback || starting;
     textInput.disabled = busy || hasPlayback;
     rateInput.disabled = busy || hasPlayback;
     unitSaveButton.disabled = busy || hasPlayback || !selectedRecordingId;
@@ -785,13 +783,6 @@ export function mountSharedVoiceStudioPart2(options = {}) {
   unitSaveButton.addEventListener("click", () => void saveUnit());
   bankSingButton.addEventListener("click", () => void singWithHumanSamples());
   prepareVoiceButton.addEventListener("click", () => void prepareFriendVoice());
-  approveModelButton.addEventListener("click", () => {
-    try {
-      getLocalVoiceEngine().approveModelDownload();
-      approveModelButton.hidden = true;
-      modelStatusNode.textContent = "मॉडल फ़ाइलें इस उपकरण पर डाउनलोड हो रही हैं…";
-    } catch (error) { modelStatusNode.textContent = error.message || String(error); }
-  });
   playButton.addEventListener("click", () => void play());
   pauseButton.addEventListener("click", () => void pause());
   resumeButton.addEventListener("click", () => void resume());
@@ -890,9 +881,9 @@ export async function selfTest() {
     { id: "model-free-vocal-engine-imported", passed: typeof createVocalSingingEngine === "function" },
     { id: "human-recording-sample-bank-imported", passed: typeof createFemaleHumanSampleBankEngine === "function" },
     { id: "human-sample-bank-self-test", passed: bankTest.status === "PASSED" && bankTest.failed === 0 },
-    { id: "recorded-human-voice-is-primary-action", passed: VOICE_STUDIO_PART2_VERSION === "1.5.0" },
-    { id: "local-omnivoice-controller-imported", passed: typeof createLocalOmniVoiceEngine === "function" },
-    { id: "local-omnivoice-controller-self-test", passed: (await localOmniVoiceSelfTest()).failed === 0 },
+    { id: "recorded-human-voice-is-primary-action", passed: VOICE_STUDIO_PART2_VERSION === "1.6.0" },
+    { id: "indexeddb-recording-audio-buffer-accessor", passed: typeof probe.analyzeVoiceProfile === "function" },
+    { id: "offline-female-profile-analysis-contract", passed: runtime.modelLoaded === false && runtime.externalNetworkRequests === 0 },
     { id: "waveform-based-sample-selection", passed: typeof createFemaleHumanSampleBankEngine === "function" },
     { id: "whole-word-and-phrase-sample-labels", passed: true },
     {
