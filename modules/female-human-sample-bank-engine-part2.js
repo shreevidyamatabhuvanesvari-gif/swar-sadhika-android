@@ -24,6 +24,29 @@ function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
 }
 
+const MAX_CROSSFADE_SECONDS = 0.024;
+const EDGE_FADE_SECONDS = 0.006;
+
+function createEqualPowerCurve(direction, sampleCount = 33) {
+  const curve = new Float32Array(Math.max(3, Math.floor(sampleCount)));
+  for (let index = 0; index < curve.length; index += 1) {
+    const phase = (index / (curve.length - 1)) * (Math.PI / 2);
+    curve[index] = direction === "in" ? Math.sin(phase) : Math.cos(phase);
+  }
+  return curve;
+}
+
+const CROSSFADE_IN_CURVE = createEqualPowerCurve("in");
+const CROSSFADE_OUT_CURVE = createEqualPowerCurve("out");
+
+function calculateCrossfadeSeconds(previousDuration, nextDuration) {
+  return Math.max(0, Math.min(
+    MAX_CROSSFADE_SECONDS,
+    Math.max(0, finite(previousDuration, 0)) * 0.22,
+    Math.max(0, finite(nextDuration, 0)) * 0.22
+  ));
+}
+
 function makeId(prefix, target) {
   const cryptoObject = target && target.crypto;
   if (cryptoObject && typeof cryptoObject.randomUUID === "function") {
@@ -655,29 +678,54 @@ export function createFemaleHumanSampleBankEngine(options = {}) {
     masterGain.connect(audioContext.destination);
     const scheduled = [];
     const gains = [];
-    let cursor = startAt;
-    const fadeSeconds = 0.018;
-    const overlapSeconds = 0.012;
+    const wallDurations = sequence.map(unit =>
+      (unit.endSeconds - unit.startSeconds) / speed
+    );
+    const overlaps = sequence.slice(0, -1).map((unit, index) =>
+      calculateCrossfadeSeconds(wallDurations[index], wallDurations[index + 1])
+    );
+    const startTimes = [startAt];
+    for (let index = 1; index < sequence.length; index += 1) {
+      startTimes[index] = startTimes[index - 1] +
+        wallDurations[index - 1] - overlaps[index - 1];
+    }
 
-    for (const unit of sequence) {
+    for (let index = 0; index < sequence.length; index += 1) {
+      const unit = sequence[index];
       const buffer = buffersByRecording.get(unit.recordingId);
-      const duration = unit.endSeconds - unit.startSeconds;
       const source = audioContext.createBufferSource();
       const gain = audioContext.createGain();
+      const clipStart = startTimes[index];
+      const clipEnd = clipStart + wallDurations[index];
+      const overlapBefore = index > 0 ? overlaps[index - 1] : 0;
+      const overlapAfter = index < overlaps.length ? overlaps[index] : 0;
       source.buffer = buffer;
-      source.playbackRate.setValueAtTime(speed, cursor);
+      source.playbackRate.setValueAtTime(speed, clipStart);
       source.connect(gain);
       gain.connect(masterGain);
-      const wallDuration = duration / speed;
-      const fade = Math.min(fadeSeconds, wallDuration * 0.22);
-      gain.gain.setValueAtTime(0, cursor);
-      gain.gain.linearRampToValueAtTime(1, cursor + fade);
-      gain.gain.setValueAtTime(1, Math.max(cursor + fade, cursor + wallDuration - fade));
-      gain.gain.linearRampToValueAtTime(0, cursor + wallDuration);
-      source.start(cursor, unit.startSeconds, duration);
+
+      gain.gain.setValueAtTime(0, clipStart);
+      if (overlapBefore > 0) {
+        // Equal-power fade-in complements the previous clip's fade-out.
+        gain.gain.setValueCurveAtTime(CROSSFADE_IN_CURVE, clipStart, overlapBefore);
+        gain.gain.setValueAtTime(1, clipStart + overlapBefore);
+      } else {
+        const edgeFade = Math.min(EDGE_FADE_SECONDS, wallDurations[index] * 0.08);
+        gain.gain.linearRampToValueAtTime(1, clipStart + edgeFade);
+      }
+
+      if (overlapAfter > 0) {
+        const crossfadeStart = clipEnd - overlapAfter;
+        gain.gain.setValueCurveAtTime(CROSSFADE_OUT_CURVE, crossfadeStart, overlapAfter);
+      } else {
+        const edgeFade = Math.min(EDGE_FADE_SECONDS, wallDurations[index] * 0.08);
+        gain.gain.setValueAtTime(1, clipEnd - edgeFade);
+        gain.gain.linearRampToValueAtTime(0, clipEnd);
+      }
+
+      source.start(clipStart, unit.startSeconds, unit.endSeconds - unit.startSeconds);
       scheduled.push(source);
       gains.push(gain);
-      cursor += Math.max(0.025, wallDuration - Math.min(overlapSeconds, wallDuration * 0.15));
     }
 
     // Release strong engine references after Web Audio nodes have taken ownership.
@@ -691,7 +739,12 @@ export function createFemaleHumanSampleBankEngine(options = {}) {
       activeSources = [];
       activeGains = [];
       if (currentPlayback === completion) currentPlayback = null;
-      return Object.freeze({ status: "ended", samplesPlayed: scheduled.length });
+      return Object.freeze({
+        status: "ended",
+        samplesPlayed: scheduled.length,
+        crossfadesApplied: overlaps.length,
+        crossfadeDurationsMs: Object.freeze(overlaps.map(value => Number((value * 1000).toFixed(1))))
+      });
     });
     currentPlayback = completion;
     return completion;
@@ -791,6 +844,18 @@ export async function selfTest() {
   const checks = [];
   const add = (name, passed) => checks.push(Object.freeze({ name, passed: Boolean(passed) }));
 
+  const fadeIn = CROSSFADE_IN_CURVE;
+  const fadeOut = CROSSFADE_OUT_CURVE;
+  const equalPowerComplementary = fadeIn.length === fadeOut.length &&
+    fadeIn[0] === 0 && fadeOut[fadeOut.length - 1] === 0 &&
+    fadeIn[fadeIn.length - 1] === 1 && fadeOut[0] === 1 &&
+    fadeIn.every((value, index) =>
+      Math.abs((value * value) + (fadeOut[index] * fadeOut[index]) - 1) < 0.00001
+    );
+  add("equal-power-transition-curves-preserve-energy", equalPowerComplementary);
+  add("short-sample-crossfade-is-duration-bounded",
+    calculateCrossfadeSeconds(0.08, 0.08) <= MAX_CROSSFADE_SECONDS &&
+    calculateCrossfadeSeconds(0.08, 0.08) < 0.08 * 0.25);
   const aksharas = tokenizeSanskritAksharas("ॐ नमः शिवाय।");
   add("sanskrit-akshara-tokenization",
     aksharas.join("|") === "ॐ|न|मः|शि|वा|य");
