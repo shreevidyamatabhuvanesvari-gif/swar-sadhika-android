@@ -97,6 +97,71 @@ jobs:
           if (failed) process.exitCode = 1;
           NODE
 
+      - name: Test model-free friend voice profile and singing integration
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --experimental-default-type=module --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { analyzeFemaleVoiceProfile, selfTest as testVoiceAnalyzer } from "./modules/female-voice-profile-analyzer-part2.js";
+          import { createVocalSingingEngine, selfTest as testVocalEngine } from "./modules/vocal-singing-engine-part2.js";
+          import { selfTest as testSampleBank } from "./modules/female-human-sample-bank-engine-part2.js";
+          import { selfTest as testVoiceStudio } from "./modules/voice-studio-part2.js";
+
+          function requirePassed(name, result) {
+            assert.equal(result?.status, "PASSED", name + " must pass");
+            assert.equal(result?.failed, 0, name + " must have zero failed assertions");
+            console.log(`PASS ${name}: ${result.passed}/${result.total}`);
+          }
+
+          // Deterministic synthetic fixture validates acoustic calculations only;
+          // it is not a substitute for the user's actual friend recording.
+          const sampleRate = 16000;
+          const samples = new Float32Array(sampleRate * 1.8);
+          for (let index = 0; index < samples.length; index += 1) {
+            const time = index / sampleRate;
+            const envelope = 0.55 + 0.35 * Math.sin(Math.PI * time / 1.8);
+            samples[index] = envelope * (
+              0.24 * Math.sin(2 * Math.PI * 220 * time) +
+              0.09 * Math.sin(2 * Math.PI * 440 * time) +
+              0.035 * Math.sin(2 * Math.PI * 660 * time)
+            );
+          }
+
+          const analyzerResult = testVoiceAnalyzer();
+          requirePassed("Female Voice Profile Analyzer", analyzerResult);
+
+          const profile = analyzeFemaleVoiceProfile({ samples, sampleRate });
+          assert.ok(Math.abs(profile.medianF0Hz - 220) < 18,
+            `Synthetic F0 should be close to 220 Hz; got ${profile.medianF0Hz}`);
+          assert.equal(profile.resonanceScale.length, 4);
+          assert.equal(profile.formantGainScale.length, 4);
+          assert.equal(profile.localOnly, true);
+          assert.equal(profile.modelLoaded, false);
+          assert.equal(profile.externalNetworkRequests, 0);
+          console.log(`PASS Synthetic acoustic fixture: F0=${profile.medianF0Hz.toFixed(2)} Hz; voiced ratio=${profile.voicedFrameRatio.toFixed(3)}`);
+
+          const engineTest = testVocalEngine();
+          requirePassed("Model-free Vocal Singing Engine", engineTest);
+
+          const engine = createVocalSingingEngine({ target: {} });
+          try {
+            const appliedProfile = engine.analyzeVoiceProfile({ samples, sampleRate });
+            const plan = engine.prepareText("ॐ नमः शिवाय।");
+            assert.equal(engine.getStatus().voiceProfileAvailable, true);
+            assert.equal(plan.voiceProfile.analyzerId, appliedProfile.analyzerId);
+            assert.ok(Math.abs(plan.baseFrequency - appliedProfile.medianF0Hz) < 0.01);
+            assert.equal(plan.modelLoaded, false);
+            assert.equal(plan.accompaniment, false);
+            console.log("PASS Analyzer -> Singing Engine profile application and plan generation.");
+          } finally {
+            await engine.dispose();
+          }
+
+          requirePassed("IndexedDB Sample Bank contract", await testSampleBank());
+          requirePassed("Voice Studio integration contract", await testVoiceStudio());
+          NODE
+
       - name: Audit Sanskrit Display Studio HTML and JavaScript contract
         shell: bash
         run: |
