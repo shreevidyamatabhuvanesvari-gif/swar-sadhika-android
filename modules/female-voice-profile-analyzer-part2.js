@@ -178,14 +178,6 @@ function analyzePitchFrame(samples, offset, sampleRate) {
   }
 
   if (bestLag < 0 || bestCorrelation < 0.34) return null;
-  // Prefer a strong longer-period candidate when it is almost as periodic;
-  // this reduces octave errors on vowels with a prominent second harmonic.
-  const doubledLag = bestLag * 2;
-  if (doubledLag <= maximumLag && correlations[doubledLag] >= bestCorrelation * 0.92) {
-    bestLag = doubledLag;
-    bestCorrelation = correlations[doubledLag];
-  }
-
   let refinedLag = bestLag;
   if (bestLag > minimumLag && bestLag < maximumLag) {
     const left = correlations[bestLag - 1];
