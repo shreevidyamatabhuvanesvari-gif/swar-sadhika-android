@@ -496,24 +496,26 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
     }
     milestones.push("indexeddb-recording-visible-after-reload");
 
-    await reloadedHost.locator(".ref-end").fill("3.80");
-    await reloadedHost.locator(".prepare-voice").click();
-    await page.waitForFunction(({ selector }) => {
-      const host = document.querySelector(selector);
-      const root = host && host.shadowRoot;
-      const status = root && root.querySelector(".model-status");
-      return Boolean(status && status.textContent.includes("Voice Profile तैयार"));
-    }, { selector: hostSelector }, { timeout: TEST_TIMEOUT_MS });
-    milestones.push("indexeddb-audio-buffer-analyzed-and-voice-profile-created");
-
+    // This is the production path: exact phrase coverage must play the original
+    // recorded buffer. Voice-profile DSP is intentionally not a prerequisite.
     await reloadedHost.locator(".bank-sing").click();
     await page.waitForFunction(({ selector }) => {
       const host = document.querySelector(selector);
       const root = host && host.shadowRoot;
       const status = root && root.querySelector(".status");
-      return Boolean(status && /स्थानीय प्रोफ़ाइल आधारित गायन पूरा हुआ/.test(status.textContent));
+      return Boolean(status &&
+        status.textContent.includes("मित्र की मूल रिकॉर्डिंग से 1 चिह्नित ध्वनि-खंड"));
     }, { selector: hostSelector }, { timeout: TEST_TIMEOUT_MS });
-    milestones.push("profile-driven-singing-completed-in-chromium");
+    milestones.push("recorded-phrase-resolved-from-persisted-sample-bank");
+
+    await page.waitForFunction(({ selector }) => {
+      const host = document.querySelector(selector);
+      const root = host && host.shadowRoot;
+      const status = root && root.querySelector(".status");
+      return Boolean(status &&
+        status.textContent.includes("मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ।"));
+    }, { selector: hostSelector }, { timeout: TEST_TIMEOUT_MS });
+    milestones.push("original-recording-playback-completed-in-chromium");
 
     const browserReport = await page.evaluate(() => ({
       userAgent: navigator.userAgent,
