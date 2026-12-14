@@ -496,6 +496,7 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
     }
     milestones.push("indexeddb-recording-visible-after-reload");
 
+    await reloadedHost.locator(".ref-end").fill("3.80");
     await reloadedHost.locator(".prepare-voice").click();
     await page.waitForFunction(({ selector }) => {
       const host = document.querySelector(selector);
