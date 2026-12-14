@@ -33,6 +33,10 @@ function createEqualPowerCurve(direction, sampleCount = 33) {
     const phase = (index / (curve.length - 1)) * (Math.PI / 2);
     curve[index] = direction === "in" ? Math.sin(phase) : Math.cos(phase);
   }
+  // Pin endpoints to exact values so the curves meet the scheduled unity/zero
+  // automation values without floating-point residue.
+  curve[0] = direction === "in" ? 0 : 1;
+  curve[curve.length - 1] = direction === "in" ? 1 : 0;
   return curve;
 }
 
