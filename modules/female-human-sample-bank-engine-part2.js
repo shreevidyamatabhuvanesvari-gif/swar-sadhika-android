@@ -319,6 +319,20 @@ export function createFemaleHumanSampleBankEngine(options = {}) {
     return context;
   }
 
+  // Call at the start of a trusted click/tap handler, before any IndexedDB
+  // awaits. Mobile browsers can otherwise expire transient user activation.
+  async function preparePlayback() {
+    const audioContext = await getAudioContext();
+    if (audioContext.state !== "running") {
+      throw new Error("ब्राउज़र ने ऑडियो शुरू करने की अनुमति नहीं दी। Play बटन दबाकर फिर प्रयास करें।");
+    }
+    return Object.freeze({
+      state: audioContext.state,
+      sampleRate: audioContext.sampleRate,
+      localOnly: true
+    });
+  }
+
   async function listRecordings(force = false) {
     assertActive();
     if (!cachedRecordings || force) {
@@ -757,6 +771,7 @@ export function createFemaleHumanSampleBankEngine(options = {}) {
     deleteRecording,
     getRecordingBlob,
     getRecordingAudioBuffer,
+    preparePlayback,
     selectRecordedUnitSequence,
     playUnit,
     playRecording,
@@ -792,6 +807,8 @@ export async function selfTest() {
   const accessorProbe = createFemaleHumanSampleBankEngine({ target: {} });
   add("local-recording-audio-buffer-accessor",
     typeof accessorProbe.getRecordingAudioBuffer === "function");
+  add("user-gesture-audio-context-primer",
+    typeof accessorProbe.preparePlayback === "function");
   await accessorProbe.dispose();
   const phraseUnits = [
     { id: "whole", recordingId: "track-a", akshara: "ॐ नमः शिवाय", durationSeconds: 2.8 },
