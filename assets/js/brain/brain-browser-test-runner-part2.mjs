@@ -463,51 +463,56 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
     milestones.push("recording-and-annotation-restored-after-page-reload");
 
     const moduleReport = await page.evaluate(async () => {
-      const [voiceEngine, studio] = await Promise.all([
-        import("/modules/omnivoice-local-part2/local-voice-engine-part2.js"),
-        import("/modules/voice-studio-part2.js")
+      const [voiceEngine, studio, sampleBank, analyzer] = await Promise.all([
+        import("/modules/vocal-singing-engine-part2.js"),
+        import("/modules/voice-studio-part2.js"),
+        import("/modules/female-human-sample-bank-engine-part2.js"),
+        import("/modules/female-voice-profile-analyzer-part2.js")
       ]);
-      const selfTest = await voiceEngine.selfTest();
+      const engineTest = voiceEngine.selfTest();
+      const bank = sampleBank.createFemaleHumanSampleBankEngine({ target: window });
+      const bankAudioBufferAccessorAvailable = typeof bank.getRecordingAudioBuffer === "function";
+      const analyzerTest = analyzer.selfTest();
+      await bank.dispose();
       return {
-        controllerImported: typeof voiceEngine.createLocalOmniVoiceEngine === "function",
+        singingEngineImported: typeof voiceEngine.createVocalSingingEngine === "function",
         studioImported: typeof studio.mountSharedVoiceStudioPart2 === "function",
-        selfTest
+        analyzerImported: typeof analyzer.analyzeFemaleVoiceProfile === "function",
+        bankAudioBufferAccessorAvailable,
+        engineTest,
+        analyzerTest
       };
     });
-    if (!moduleReport.controllerImported || !moduleReport.studioImported || moduleReport.selfTest.failed) {
-      fail("Local OmniVoice controller or Voice Studio module failed to import/self-test.", moduleReport);
+    if (!moduleReport.singingEngineImported || !moduleReport.studioImported ||
+        !moduleReport.analyzerImported || !moduleReport.bankAudioBufferAccessorAvailable ||
+        moduleReport.engineTest.failed || moduleReport.analyzerTest.failed) {
+      fail("Model-free Analyzer, Sample Bank or Voice Studio module failed to import/self-test.", moduleReport);
     }
-    milestones.push("local-omnivoice-controller-and-studio-imported");
+    milestones.push("model-free-analyzer-sample-bank-and-studio-imported");
 
-    const workerReport = await page.evaluate(async () => {
-      async function checkWorker(url) {
-        return await new Promise((resolve, reject) => {
-          const worker = new Worker(url, { type: "module" });
-          const timer = setTimeout(() => { worker.terminate(); resolve("loaded"); }, 1200);
-          worker.onerror = event => {
-            clearTimeout(timer);
-            worker.terminate();
-            reject(new Error(url + ": " + event.message));
-          };
-        });
-      }
-      return {
-        ttsWorker: await checkWorker("/modules/omnivoice-local-part2/tts-worker-part2.js"),
-        encoderWorker: await checkWorker("/modules/omnivoice-local-part2/encoder-worker-part2.js")
-      };
-    });
-    if (workerReport.ttsWorker !== "loaded" || workerReport.encoderWorker !== "loaded") {
-      fail("A local OmniVoice worker failed to load.", workerReport);
+    const bankStatus = await reloadedHost.locator(".bank-status").textContent();
+    if (!bankStatus.includes("1 निजी रिकॉर्डिंग")) {
+      fail("IndexedDB sample bank did not restore the original recording after reload.", bankStatus);
     }
-    milestones.push("tts-and-reference-encoder-workers-loaded");
+    milestones.push("indexeddb-recording-visible-after-reload");
+
+    await reloadedHost.locator(".prepare-voice").click();
+    await page.waitForFunction(({ selector }) => {
+      const host = document.querySelector(selector);
+      const root = host && host.shadowRoot;
+      const status = root && root.querySelector(".model-status");
+      return Boolean(status && status.textContent.includes("Voice Profile तैयार"));
+    }, { selector: hostSelector }, { timeout: TEST_TIMEOUT_MS });
+    milestones.push("indexeddb-audio-buffer-analyzed-and-voice-profile-created");
 
     await reloadedHost.locator(".bank-sing").click();
-    await page.waitForFunction(({ selector, expected }) => {
+    await page.waitForFunction(({ selector }) => {
       const host = document.querySelector(selector);
-      const node = host && host.shadowRoot && host.shadowRoot.querySelector(".status");
-      return Boolean(node && node.textContent.includes(expected));
-    }, { selector: hostSelector, expected: "पहले सहेली की रिकॉर्डिंग से voice profile तैयार करें" }, { timeout: TEST_TIMEOUT_MS });
-    milestones.push("new-text-playback-requires-a-prepared-friend-voice-profile");
+      const root = host && host.shadowRoot;
+      const status = root && root.querySelector(".status");
+      return Boolean(status && /स्थानीय प्रोफ़ाइल आधारित गायन पूरा हुआ/.test(status.textContent));
+    }, { selector: hostSelector }, { timeout: TEST_TIMEOUT_MS });
+    milestones.push("profile-driven-singing-completed-in-chromium");
 
     const browserReport = await page.evaluate(() => ({
       userAgent: navigator.userAgent,
