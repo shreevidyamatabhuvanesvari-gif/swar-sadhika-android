@@ -521,9 +521,10 @@ export function mountSharedVoiceStudioPart2(options = {}) {
       }
       const engine = getVocalEngine();
       const profile = engine.analyzeVoiceProfile(audioBuffer, { startSeconds, endSeconds });
+      const selectedRecording = (await sampleBankEngine.listRecordings()).find(item => item.id === selectedRecordingId);
       voiceProfileSummary = Object.freeze({
         recordingId: selectedRecordingId,
-        recordingName: (await sampleBankEngine.listRecordings()).find(item => item.id === selectedRecordingId)?.name || "चुनी रिकॉर्डिंग",
+        recordingName: selectedRecording ? selectedRecording.name : "चुनी रिकॉर्डिंग",
         medianF0Hz: profile.medianF0Hz,
         lowF0Hz: profile.lowF0Hz,
         highF0Hz: profile.highF0Hz,
