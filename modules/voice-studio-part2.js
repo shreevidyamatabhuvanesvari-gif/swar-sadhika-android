@@ -6,7 +6,7 @@
 import { createVocalSingingEngine } from "./vocal-singing-engine-part2.js";
 import { createFemaleHumanSampleBankEngine } from "./female-human-sample-bank-engine-part2.js";
 
-export const VOICE_STUDIO_PART2_VERSION = "1.7.0";
+export const VOICE_STUDIO_PART2_VERSION = "1.8.0";
 const ENGINE_ID = "model-free-vocal-singing";
 const GLOBAL_KEY = "__SwarSadhikaUniversalVoiceStudioPart2";
 const PANEL_ID = "swar-sadhika-universal-voice-studio-part2";
@@ -569,6 +569,12 @@ export function mountSharedVoiceStudioPart2(options = {}) {
     paused = false;
     updateControls();
     try {
+      // Resume/create AudioContext synchronously from this trusted tap, before
+      // IndexedDB and phrase-resolution awaits can expire mobile user activation.
+      setStatus("ब्राउज़र में ऑडियो सक्रिय किया जा रहा है…");
+      await sampleBankEngine.preparePlayback();
+      if (token !== playbackToken) return;
+
       setStatus("मूल रिकॉर्डिंग में इस पाठ के लिए सुरक्षित ध्वनि-खंड खोजे जा रहे हैं…");
       const sequence = await sampleBankEngine.resolveUnitSequence(text);
       if (token !== playbackToken) return;
@@ -915,7 +921,8 @@ export async function selfTest() {
   const recordedActionSource = recordedActionStart >= 0 && recordedActionEnd > recordedActionStart
     ? studioSource.slice(recordedActionStart, recordedActionEnd)
     : "";
-  const recordedPlaybackIsPrimary = recordedActionSource.includes("sampleBankEngine.resolveUnitSequence(text)") &&
+  const recordedPlaybackIsPrimary = recordedActionSource.includes("sampleBankEngine.preparePlayback()") &&
+    recordedActionSource.includes("sampleBankEngine.resolveUnitSequence(text)") &&
     recordedActionSource.includes("sampleBankEngine.playSequence(sequence") &&
     !recordedActionSource.includes("engine.sing(") &&
     !recordedActionSource.includes("voiceProfileSummary");
