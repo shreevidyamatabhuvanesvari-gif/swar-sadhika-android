@@ -13,7 +13,8 @@
     "nano-server": { id: "nano-server", file: "page-nano-server.js", root: "view-nano-server", view: "view-nano-server" },
     "avatar": { id: "avatar", file: "page-avatar.js", root: "view-avatar", view: "view-avatar" },
     "video": { id: "video", file: "page-video.js", root: "view-video", view: "view-video" },
-    "nano-brain": { id: "nano-brain", file: "page-nano-brain-part2.js", root: "view-nano-brain", view: "view-nano-brain" }
+    "nano-brain": { id: "nano-brain", file: "page-nano-brain-part2.js", root: "view-nano-brain", view: "view-nano-brain" },
+    "main-brain": { id: "main-brain", file: "page-main-brain-part2.js", root: "main-brain-root", view: "view-main-brain" }
   });
 
   const views = Object.freeze({
