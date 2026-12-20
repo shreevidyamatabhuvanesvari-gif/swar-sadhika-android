@@ -5,7 +5,7 @@
 (() => {
   "use strict";
 
-  const APP_VERSION = "2.2.2";
+  const APP_VERSION = "2.3.0";
   const PAGE_BASE = "./assets/js/pages/";
   const BUILTIN_ROUTES = new Set(["index", "diagnostics"]);
   const PAGE_MODULES = Object.freeze({
@@ -13,7 +13,8 @@
     "nano-server": { id: "nano-server", file: "page-nano-server.js", root: "view-nano-server", view: "view-nano-server" },
     "avatar": { id: "avatar", file: "page-avatar.js", root: "view-avatar", view: "view-avatar" },
     "video": { id: "video", file: "page-video.js", root: "view-video", view: "view-video" },
-    "nano-brain": { id: "nano-brain", file: "page-nano-brain-part2.js", root: "view-nano-brain", view: "view-nano-brain" }
+    "nano-brain": { id: "nano-brain", file: "page-nano-brain-part2.js", root: "view-nano-brain", view: "view-nano-brain" },
+    "main-brain": { id: "main-brain", file: "page-main-brain-part2.js", root: "view-main-brain", view: "view-main-brain" }
   });
 
   const views = Object.freeze({
@@ -22,6 +23,7 @@
     "avatar": "view-avatar",
     "video": "view-video",
     "nano-brain": "view-nano-brain",
+    "main-brain": "view-main-brain",
     "diagnostics": "view-diagnostics"
   });
 
