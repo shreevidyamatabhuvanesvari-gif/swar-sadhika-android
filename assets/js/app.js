@@ -9,7 +9,7 @@
   const PAGE_BASE = "./assets/js/pages/";
   const BUILTIN_ROUTES = new Set(["index", "diagnostics", "main-brain"]);
   const PAGE_MODULES = Object.freeze({
-    "jump-text": { id: "tts", file: "page-tts.js", root: "text-section", view: "view-index" },
+    "jump-text": { id: "tts", file: "page-tts.js", root: "text-section", view: "view-tts" },
     "nano-server": { id: "nano-server", file: "page-nano-server.js", root: "view-nano-server", view: "view-nano-server" },
     "avatar": { id: "avatar", file: "page-avatar.js", root: "view-avatar", view: "view-avatar" },
     "video": { id: "video", file: "page-video.js", root: "view-video", view: "view-video" },
@@ -233,10 +233,9 @@
 
   async function navigate(key, options = {}) {
     const page = PAGE_MODULES[key];
-    // The index view owns the TTS controls. Treat its TTS module as the active
-    // page too, so leaving Index pauses it and returning to Index invokes onShow.
-    const pageToActivate = page || (key === "index" ? PAGE_MODULES["jump-text"] : null);
-    const viewId = key === "jump-text" ? "view-index" : views[key];
+    // TTS has its own view; the media index must remain independent of its UI.
+    const pageToActivate = page || null;
+    const viewId = key === "jump-text" ? "view-tts" : views[key];
 
     if (!BUILTIN_ROUTES.has(key) && key !== "jump-text" && !page) {
       console.warn("[Swar-Sadhika] Route is disabled because its page module is not present: " + key);
@@ -650,8 +649,9 @@
 
       const requiredIds = [
         "view-index", "media-input", "gallery", "media-stage",
-        "text-input", "speak-btn", "pause-btn", "resume-btn", "stop-btn",
-        "view-diagnostics", "run-audit", "registry-status", "module-audit"
+        "view-tts", "text-section", "text-input", "speak-btn", "pause-btn",
+        "resume-btn", "stop-btn", "view-diagnostics", "run-audit",
+        "registry-status", "module-audit"
       ];
       const missingIds = requiredIds.filter(id => !byId(id));
       record(
