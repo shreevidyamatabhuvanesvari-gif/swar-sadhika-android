@@ -1188,6 +1188,9 @@ export async function mount(context) {
     state.navigationPaused = false;
     state.waitingForNext = false;
     updateButtons();
+    if (state.fullscreenPlayback) {
+      doc.dispatchEvent(new win.CustomEvent("swar-sadhika:fullscreen-tts-started"));
+    }
     void speakNext(generation);
   }
 
@@ -1467,11 +1470,6 @@ export async function mount(context) {
     state.fullscreenPlayback = true;
     setStatus("फुल स्क्रीन पाठ का स्थानीय वाचन शुरू किया जा रहा है।");
     void startReading();
-    win.requestAnimationFrame(() => {
-      if (state.active) {
-        doc.dispatchEvent(new win.CustomEvent("swar-sadhika:fullscreen-tts-started"));
-      }
-    });
   };
   const onFullscreenTtsStop = () => {
     if (state.fullscreenPlayback || state.active) void stopReading();
