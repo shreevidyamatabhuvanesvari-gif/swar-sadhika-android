@@ -239,7 +239,8 @@ export async function mount(context) {
     previewEntries: [],
     currentSpeech: null,
     readingContext: null,
-    unsubscribeSpeechPreparation: null
+    unsubscribeSpeechPreparation: null,
+    fullscreenPlayback: false
   };
 
   const FEMALE_HINTS = [
@@ -1036,6 +1037,8 @@ export async function mount(context) {
 
   function finish(message, warning = false) {
     clearNextTimer();
+    const wasFullscreenPlayback = state.fullscreenPlayback;
+    state.fullscreenPlayback = false;
     state.active = false;
     state.speechInFlight = false;
     state.userPaused = false;
@@ -1048,6 +1051,11 @@ export async function mount(context) {
     setLine("");
     setStatus(message, warning);
     updateButtons();
+    if (wasFullscreenPlayback) {
+      doc.dispatchEvent(new win.CustomEvent("swar-sadhika:fullscreen-tts-finished", {
+        detail: { message: String(message), warning: Boolean(warning) }
+      }));
+    }
   }
 
   function scheduleNext(generation) {
@@ -1092,6 +1100,11 @@ export async function mount(context) {
     const pitch = getSelectedPitch();
     const pronunciationContext = state.readingContext || getPronunciationContext();
     setLine(line);
+    if (state.fullscreenPlayback) {
+      doc.dispatchEvent(new win.CustomEvent("swar-sadhika:fullscreen-tts-progress", {
+        detail: { message: "पंक्ति " + (state.index + 1) + " / " + state.lines.length + " पढ़ी जा रही है।" }
+      }));
+    }
     setStatus("पंक्ति " + (state.index + 1) + " / " + state.lines.length + " पढ़ने की तैयारी: " + voice.name +
       " (स्थानीय Native Voice)" + (numbered.removed ? " · अंतिम श्लोक-संख्या वाचन से छोड़ी गई।" : "") +
       (lineAnalysis ? " · " + summarizeAnalysis(lineAnalysis) : ""),
@@ -1402,6 +1415,8 @@ export async function mount(context) {
     clearNextTimer();
     state.active = false;
     state.speechInFlight = false;
+    doc.removeEventListener("swar-sadhika:fullscreen-tts-request", onFullscreenTtsRequest);
+    doc.removeEventListener("swar-sadhika:fullscreen-tts-stop", onFullscreenTtsStop);
     ui.speak.removeEventListener("click", startReading);
     ui.pause.removeEventListener("click", pauseReading);
     ui.resume.removeEventListener("click", resumeReading);
@@ -1442,6 +1457,27 @@ export async function mount(context) {
       }
     }
   }
+
+  const onFullscreenTtsRequest = event => {
+    const requestedText = event && event.detail && typeof event.detail.text === "string"
+      ? event.detail.text
+      : "";
+    if (!requestedText.trim()) return;
+    ui.input.value = requestedText;
+    state.fullscreenPlayback = true;
+    setStatus("फुल स्क्रीन पाठ का स्थानीय वाचन शुरू किया जा रहा है।");
+    void startReading();
+    win.requestAnimationFrame(() => {
+      if (state.active) {
+        doc.dispatchEvent(new win.CustomEvent("swar-sadhika:fullscreen-tts-started"));
+      }
+    });
+  };
+  const onFullscreenTtsStop = () => {
+    if (state.fullscreenPlayback || state.active) void stopReading();
+  };
+  doc.addEventListener("swar-sadhika:fullscreen-tts-request", onFullscreenTtsRequest);
+  doc.addEventListener("swar-sadhika:fullscreen-tts-stop", onFullscreenTtsStop);
 
   ui.speak.addEventListener("click", startReading);
   ui.pause.addEventListener("click", pauseReading);
