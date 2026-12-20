@@ -861,7 +861,8 @@ function testResult() {
       engine.diagnostics().generalLanguageModel === "not-installed" &&
       engine.diagnostics().modelRequired === false);
     check("no-executable-code-path",
-      !/\\beval\\s*\\(|\\bnew\\s+Function\\s*\\(/u.test(String(evaluateBrainArithmeticPart2)));
+      !String(evaluateBrainArithmeticPart2).includes("eval(") &&
+      !String(evaluateBrainArithmeticPart2).includes("new Function("));
     void engine.dispose();
   } catch (error) {
     checks.push(freezeRecord({
