@@ -115,7 +115,8 @@ export function createBrainLocalModelRuntimePart2(options = {}) {
   async function getEngine() {
     const moduleUrl = new URL("../../vendor/wllama/esm/index.js", baseUrl).href;
     const wasmUrl = new URL("../../vendor/wllama/esm/wasm/wllama.wasm", baseUrl).href;
-    if (!moduleUrl.startsWith(new URL(".", baseUrl).origin)) {
+    if (new URL(moduleUrl).origin !== new URL(baseUrl).origin ||
+        new URL(wasmUrl).origin !== new URL(baseUrl).origin) {
       throw new Error("स्थानीय Runtime का पथ इस App के origin से बाहर जा रहा है।");
     }
     const imported = await importer(moduleUrl);
