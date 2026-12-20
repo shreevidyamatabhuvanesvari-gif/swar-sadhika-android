@@ -25,6 +25,7 @@
       <button type="button" data-route="nano-server">नैनो सर्वर</button>
       <button type="button" data-route="avatar">अवतार</button>
       <button type="button" data-route="video">वीडियो क्लिप</button>
+      <button type="button" data-route="main-brain">मुख्य दिमाग</button>
       <button type="button" data-route="nano-brain">नैनो ब्रेन</button>
       <button type="button" data-route="diagnostics">फाइल जाँच</button>
     </nav>
@@ -75,6 +76,11 @@
     <section id="view-avatar" class="view" hidden aria-labelledby="avatar-title">
       <div class="intro"><h1 id="avatar-title">अवतार चयन</h1><p>अपनी फोटो चुनकर मीडिया इंडेक्स पर अस्थायी अवतार के रूप में लगाएँ।</p></div>
       <div class="panel"><label class="filepick">＋ अवतार फोटो चुनें<input id="avatar-input" type="file" accept="image/*"></label><div class="row"><img id="avatar-preview" class="hidden" alt="अवतार पूर्वावलोकन"><div><p id="avatar-status" class="subtle">अभी कोई अवतार फोटो चयनित नहीं है।</p><div class="tts-actions"><button id="apply-avatar" class="btn primary" type="button" disabled>इंडेक्स पैनल पर लगाएँ</button><button id="clear-avatar" class="btn danger" type="button" disabled>अवतार हटाएँ</button></div></div></div><p class="note">फोटो केवल इस ब्राउज़र सत्र में उपयोग होती है। यह GitHub या किसी सर्वर पर अपलोड नहीं होती। पृष्ठ रीफ्रेश करने पर स्थानीय object URL समाप्त हो सकता है।</p></div>
+    </section>
+
+    <section id="view-main-brain" class="view" hidden aria-labelledby="main-brain-title">
+      <div class="intro"><h1 id="main-brain-title">मुख्य दिमाग</h1><p>संपूर्ण Swar-Sadhika App का केंद्रीय संवाद और नियंत्रण।</p></div>
+      <div id="main-brain-root"></div>
     </section>
 
     <section id="view-nano-brain" class="view" hidden aria-labelledby="brain-title">
