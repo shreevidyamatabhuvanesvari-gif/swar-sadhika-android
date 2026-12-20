@@ -65,18 +65,15 @@
           <video id="stage-video" class="media hidden" playsinline controls></video>
           <img id="avatar-overlay" class="avatar-overlay hidden" alt="चुना गया अवतार">
           <div id="line-overlay" class="line-overlay hidden" aria-live="polite"><span id="rainbow-line" class="rainbow"></span></div>
-          <section id="fullscreen-tts-panel" class="fullscreen-tts-panel hidden" aria-label="फुल स्क्रीन पाठ वाचन">
-            <label class="fullscreen-tts-label" for="fullscreen-tts-input">फुल स्क्रीन में पढ़ने के लिए पाठ लिखें
-              <textarea id="fullscreen-tts-input" rows="5" maxlength="8000" placeholder="यहाँ अपना मंत्र, श्लोक या पूरा पाठ लिखें…"></textarea>
-            </label>
-            <div class="fullscreen-tts-actions">
-              <button id="fullscreen-tts-play" class="btn primary" type="button">▶ पढ़ना शुरू करें</button>
-              <button id="fullscreen-tts-cancel" class="btn" type="button">बंद करें</button>
-            </div>
-            <div id="fullscreen-tts-status" class="status" role="status" aria-live="polite">पाठ लिखकर पढ़ना शुरू करें। पढ़ी जा रही पंक्ति स्क्रीन के मध्य में दिखाई देगी।</div>
-          </section>
-          <button id="fullscreen-btn" class="fullscreen-trigger" type="button" aria-label="फुल स्क्रीन खोलें और पाठ लिखें">⛶ पूर्ण स्क्रीन + प्ले</button>
+          <button id="fullscreen-btn" class="fullscreen-trigger" type="button" aria-label="फुल स्क्रीन में चुनी हुई फोटो पर मंत्र चलाएँ">⛶ फुल स्क्रीन + प्ले</button>
         </div></div>
+        <section id="index-tts-composer" class="index-tts-composer" aria-label="इंडेक्स पैनल का मंत्र पाठ">
+          <label class="index-tts-label" for="index-tts-input">मंत्र / श्लोक लिखें
+            <textarea id="index-tts-input" rows="4" maxlength="8000" placeholder="यहाँ अपना संस्कृत मंत्र या श्लोक लिखें।\nहर मंत्र या श्लोक अलग पंक्ति में लिखें; TTS क्रम से पढ़ेगा।" aria-describedby="index-tts-help"></textarea>
+          </label>
+          <p id="index-tts-help" class="index-tts-help">फुल स्क्रीन + प्ले दबाने पर यह टेक्स्ट बॉक्स छिप जाएगा। पढ़ी जा रही पंक्ति चुनी हुई फोटो के ठीक मध्य में दिखाई देगी।</p>
+          <div id="index-tts-status" class="status" role="status" aria-live="polite">मंत्र लिखें और फुल स्क्रीन + प्ले दबाएँ।</div>
+        </section>
         <div class="row between"><span id="media-status" class="subtle" aria-live="polite">अभी कोई मीडिया चयनित नहीं है।</span><button id="remove-media" class="btn danger" type="button" disabled>चयन हटाएँ</button></div>
       </section>
     </section>
