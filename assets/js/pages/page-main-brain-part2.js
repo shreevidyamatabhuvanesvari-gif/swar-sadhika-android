@@ -397,7 +397,7 @@ export async function mount(context) {
       const saved = await controller.remember({
         category: "episode",
         title: "मुख्य दिमाग बातचीत — " + new Date().toLocaleString("hi-IN"),
-        content: conversation.slice(-18),
+        content: { messages: conversation.slice(-18) },
         tags: ["main-brain", "chat"],
         source: "user-approved-main-brain-chat",
         confidence: 1,
