@@ -7,6 +7,7 @@
  */
 
 import { getOrCreateMainBrainControllerPart2 } from "../brain/brain-main-controller-part2.js";
+import { createOpfsAssetStorePart2 } from "../brain/brain-storage-part2.js";
 
 export const NANO_BRAIN_PAGE_VERSION_PART2 = "1.2.0";
 
