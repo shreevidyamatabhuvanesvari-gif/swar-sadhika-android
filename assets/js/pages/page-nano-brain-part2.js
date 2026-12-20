@@ -6,12 +6,10 @@
  * No network access, remote model loading, fabricated AI status or hidden writes.
  */
 
-import { createBrainIntegrationPart2 } from "../brain/brain-integration-foundation-part2.js";
-import { createBrainCorePart2 } from "../brain/brain-core-part2.js";
-import { createBrainMemoryEnginePart2 } from "../brain/brain-memory-engine-part2.js";
+import { getOrCreateMainBrainControllerPart2 } from "../brain/brain-main-controller-part2.js";
 import { createOpfsAssetStorePart2 } from "../brain/brain-storage-part2.js";
 
-export const NANO_BRAIN_PAGE_VERSION_PART2 = "1.1.0";
+export const NANO_BRAIN_PAGE_VERSION_PART2 = "1.2.0";
 
 const PAGE_TITLE = "नैनो ब्रेन — Foundation Console";
 const BRAIN_CAPABILITIES = Object.freeze(["memory.read", "memory.write"]);
@@ -92,19 +90,17 @@ export async function mount(context) {
   const documentRef = context.document;
   const host = documentRef.defaultView || globalThis;
 
-  const integration = createBrainIntegrationPart2({
+  // Nano Brain is a subordinate console over the one shared Main Brain controller.
+  // It must never create or dispose a second Core/Integration/Memory instance.
+  const mainController = getOrCreateMainBrainControllerPart2({
     app: context.app,
     host,
-    allowVolatileFallback: false
+    navigatorRef: host.navigator,
+    baseUrl: import.meta.url
   });
-  const brainCore = createBrainCorePart2({
-    integration,
-    host
-  });
-  const memoryEngine = createBrainMemoryEnginePart2({
-    core: brainCore,
-    host
-  });
+  const integration = mainController.integration;
+  const brainCore = mainController.core;
+  const memoryEngine = mainController.memory;
 
   let disposed = false;
   let lastDiagnostics = null;
@@ -588,18 +584,11 @@ export async function mount(context) {
     async onHide() {
       if (disposed || !pageVisible) return;
       pageVisible = false;
-      // Stop local Core tasks and await Memory Engine cleanup before permissions/storage change.
-      try { brainCore.cancelAllTasks("brain-page-hidden"); } catch (_) {}
-      try { await memoryEngine.cancelActiveTasks("brain-page-hidden"); } catch (_) {}
-      // A running user-requested probe must finish its own cleanup before
-      // its session permissions are revoked.
+      // This page is subordinate to the shared Main Brain. Hiding Nano Brain
+      // must not cancel unrelated Main Brain tasks or revoke app-session grants.
+      // A page-local diagnostic probe is allowed to finish its own cleanup.
       if (memoryProbePromise) {
         try { await memoryProbePromise; } catch (_) {}
-      }
-      if (initialized) {
-        try {
-          integration.revokeCapabilities(BRAIN_CAPABILITIES);
-        } catch (_) {}
       }
       renderPermissions();
     },
@@ -610,11 +599,7 @@ export async function mount(context) {
       listeners.splice(0).forEach(remove => {
         try { remove(); } catch (_) {}
       });
-      try {
-        await memoryEngine.dispose();
-      } finally {
-        try { await brainCore.dispose(); } finally { await integration.dispose(); }
-      }
+      // Shared Main Brain Core/Memory/Integration stay alive for the whole App session.
     },
 
     getDiagnostics() {
@@ -627,7 +612,7 @@ export function selfTest() {
   const checks = [];
   const check = (id, passed) => checks.push({ id, passed: Boolean(passed) });
 
-  check("page-version-declared", NANO_BRAIN_PAGE_VERSION_PART2 === "1.1.0");
+  check("page-version-declared", NANO_BRAIN_PAGE_VERSION_PART2 === "1.2.0");
   check("bytes-zero-formatted", formatBytes(0) === "0 B");
   check("bytes-invalid-marked-unavailable", formatBytes(Number.NaN) === "उपलब्ध नहीं");
   check("indexeddb-best-effort-not-called-durable",

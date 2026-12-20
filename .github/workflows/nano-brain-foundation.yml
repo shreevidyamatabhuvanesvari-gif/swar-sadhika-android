@@ -68,12 +68,18 @@ jobs:
           import { selfTest as coreTest } from "./assets/js/brain/brain-core-part2.js";
           import { selfTest as memoryTest } from "./assets/js/brain/brain-memory-engine-part2.js";
           import { selfTest as pageTest } from "./assets/js/pages/page-nano-brain-part2.js";
+          import { selfTest as localModelRuntimeTest } from "./assets/js/brain/brain-local-model-runtime-part2.js";
+          import { selfTest as mainControllerTest } from "./assets/js/brain/brain-main-controller-part2.js";
+          import { selfTest as mainBrainPageTest } from "./assets/js/pages/page-main-brain-part2.js";
 
           const suites = [
             ["Security Foundation", securityTest],
             ["Integration Foundation", integrationTest],
             ["Central Brain Core", coreTest],
             ["Central Brain Memory Engine", memoryTest],
+            ["Local GGUF Model Runtime Adapter", localModelRuntimeTest],
+            ["Shared Main Brain Controller", mainControllerTest],
+            ["Main Brain Chat Page", mainBrainPageTest],
             ["Nano Brain Page", pageTest]
           ];
           let total = 0;

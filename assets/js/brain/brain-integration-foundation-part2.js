@@ -12,7 +12,7 @@ import { createCapabilityGatePart2, cloneSafeJsonPart2 } from "./brain-security-
 export const BRAIN_INTEGRATION_VERSION_PART2 = "1.2.0";
 
 // Keep this allowlist synchronized with the actual Main App PAGE_MODULES keys.
-const ROUTES = new Set(["index", "jump-text", "nano-brain", "nano-server", "avatar", "video"]);
+const ROUTES = new Set(["index", "jump-text", "nano-brain", "nano-server", "avatar", "video", "main-brain"]);
 const BRAIN_EVENT_PATTERN = /^brain:[a-z0-9][a-z0-9:_-]{0,78}$/i;
 const REQUIRED_STORAGE_METHODS = Object.freeze([
   "getRecord",

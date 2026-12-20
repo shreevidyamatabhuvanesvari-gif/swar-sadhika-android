@@ -580,6 +580,69 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
   return result;
 }
 
+async function runMainBrainBrowserAudit({ profileDirectory, origin }) {
+  const instance = await launchIsolatedChrome(profileDirectory, origin);
+  const page = instance.page;
+  const milestones = [];
+  let closeError = null;
+  let result = null;
+
+  try {
+    const url = origin + "/index.html?main-brain-browser-audit=1";
+    const response = await page.goto(url, { waitUntil: "load", timeout: TEST_TIMEOUT_MS });
+    if (!response || response.status() !== 200) fail("Main Brain audit could not load index.html.");
+    const button = page.locator('.nav button[data-route="main-brain"]');
+    await button.waitFor({ state: "visible", timeout: TEST_TIMEOUT_MS });
+    milestones.push("main-brain-navigation-button-visible");
+
+    await button.click();
+    await page.locator("#view-main-brain").waitFor({ state: "visible", timeout: TEST_TIMEOUT_MS });
+    await page.locator("#view-main-brain .main-brain-panel").waitFor({ state: "visible", timeout: TEST_TIMEOUT_MS });
+    milestones.push("main-brain-chat-page-mounted-through-main-app-loader");
+
+    const input = page.locator("#view-main-brain .main-brain-input");
+    await input.fill("नैनो ब्रेन खोलो");
+    await page.locator("#view-main-brain .main-brain-form button[type=submit]").click();
+    await page.waitForFunction(() => {
+      const view = document.querySelector("#view-main-brain");
+      return Boolean(view && view.hidden === false &&
+        view.textContent.includes("नैनो ब्रेन खोल दिया गया।"));
+    }, null, { timeout: TEST_TIMEOUT_MS });
+    await page.locator("#view-nano-brain").waitFor({ state: "visible", timeout: TEST_TIMEOUT_MS });
+    milestones.push("main-brain-chat-command-opens-subordinate-nano-brain");
+
+    const network = {
+      externalRequests: instance.state.externalRequests.length,
+      pageErrors: instance.state.pageErrors,
+      consoleErrors: instance.state.consoleErrors || [],
+      failedLocalResponses: instance.state.failedLocalResponses
+    };
+    if (network.externalRequests.length || network.pageErrors.length ||
+        network.consoleErrors.length || network.failedLocalResponses.length) {
+      fail("Main Brain browser audit detected external requests or runtime errors.", network);
+    }
+    result = {
+      test: "Swar-Sadhika Main Brain Chat and Nano Brain Control Browser Audit",
+      status: "PASSED",
+      milestones,
+      assertions: milestones.length,
+      passed: milestones.length,
+      failed: 0,
+      ...network
+    };
+  } finally {
+    try { await closeChromeProcess(instance); }
+    catch (error) { closeError = error; }
+  }
+
+  if (closeError) fail("Main Brain audit Chrome process did not close cleanly.", closeError.message);
+  if (!result) fail("Main Brain browser audit ended without a result.");
+  result.browserProcessDisconnectedAfterClose = instance.state.browserDisconnected;
+  if (!result.browserProcessDisconnectedAfterClose) fail("Main Brain Chrome shutdown was not observed.");
+  log("MAIN BRAIN CHROMIUM E2E RESULT:", result);
+  return result;
+}
+
 async function runBrowserPhase({ phase, profileDirectory, origin }) {
   const instance = await launchIsolatedChrome(profileDirectory, origin);
   let result;
@@ -660,6 +723,11 @@ async function main() {
       origin: localServer.origin
     });
 
+    const mainBrainResult = await runMainBrainBrowserAudit({
+      profileDirectory,
+      origin: localServer.origin
+    });
+
     const coldStartVerified =
       results[0].phase === "write" &&
       results[1].phase === "read" &&
@@ -670,6 +738,7 @@ async function main() {
       test: "Swar-Sadhika Nano Brain and Voice Studio Browser Test Runner Part 2",
       status: "PASSED",
       voiceStudio: voiceStudioResult,
+      mainBrain: mainBrainResult,
       browserProcessColdStartPersistence: coldStartVerified,
       androidChromeCertified: false,
       strictOfflineCertified: false,
