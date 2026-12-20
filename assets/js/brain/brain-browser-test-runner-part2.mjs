@@ -510,7 +510,7 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
     await page.waitForFunction(({ selector }) => {
       const host = document.querySelector(selector);
       const root = host && host.shadowRoot;
-      const status = root && root.querySelector(".status");
+      const status = root && root.querySelector(".panel > .status");
       return Boolean(status &&
         status.textContent.includes("मित्र की मूल रिकॉर्डिंग से 2 चिह्नित ध्वनि-खंड") &&
         status.textContent.includes("1 जोड़ पर Equal-Power Crossfade"));
@@ -520,7 +520,7 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
     await page.waitForFunction(({ selector }) => {
       const host = document.querySelector(selector);
       const root = host && host.shadowRoot;
-      const status = root && root.querySelector(".status");
+      const status = root && root.querySelector(".panel > .status");
       return Boolean(status &&
         status.textContent.includes("मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ 1 crossfade"));
     }, { selector: hostSelector }, { timeout: TEST_TIMEOUT_MS });
