@@ -472,101 +472,96 @@
     if (removeButton) removeButton.addEventListener("click", removeSelectedMedia);
 
     const fullscreenButton = byId("fullscreen-btn");
-    const fullscreenPanel = byId("fullscreen-tts-panel");
-    const fullscreenInput = byId("fullscreen-tts-input");
-    const fullscreenPlay = byId("fullscreen-tts-play");
-    const fullscreenCancel = byId("fullscreen-tts-cancel");
+    const composer = byId("index-tts-composer");
+    const composerInput = byId("index-tts-input");
+    const composerStatus = byId("index-tts-status");
     const stage = byId("media-stage");
+    let fullscreenSpeechActive = false;
 
-    const closeFullscreenComposer = async (message) => {
-      if (stage) {
-        stage.classList.remove("fullscreen-tts-active", "fullscreen-tts-speaking");
-      }
-      if (fullscreenPanel) fullscreenPanel.classList.add("hidden");
+    const restoreIndexComposer = async (message, exitFullscreen = true) => {
+      fullscreenSpeechActive = false;
+      if (stage) stage.classList.remove("fullscreen-tts-speaking");
+      if (composer) composer.classList.remove("hidden");
       if (fullscreenButton) fullscreenButton.classList.remove("hidden");
-      if (document.fullscreenElement === stage && document.exitFullscreen) {
+      if (exitFullscreen && document.fullscreenElement === stage && document.exitFullscreen) {
         try { await document.exitFullscreen(); } catch (_) {}
-      } else if (document.webkitFullscreenElement === stage && document.webkitExitFullscreen) {
+      } else if (exitFullscreen && document.webkitFullscreenElement === stage && document.webkitExitFullscreen) {
         try { document.webkitExitFullscreen(); } catch (_) {}
       }
-      if (message && byId("media-status")) setText("media-status", message);
-    };
-
-    const openFullscreenComposer = async () => {
-      if (!stage || !fullscreenPanel) return;
-      stage.classList.add("fullscreen-tts-active");
-      fullscreenPanel.classList.remove("hidden");
-      if (fullscreenButton) fullscreenButton.classList.add("hidden");
-      if (typeof stage.requestFullscreen === "function") {
-        try { await stage.requestFullscreen(); }
-        catch (error) {
-          setText("media-status", "फुल स्क्रीन अनुमति उपलब्ध नहीं; स्क्रीन के भीतर पाठ मोड खुला है।");
-        }
-      } else if (typeof stage.webkitRequestFullscreen === "function") {
-        try { stage.webkitRequestFullscreen(); } catch (_) {}
-      }
-      if (fullscreenInput) fullscreenInput.focus();
+      if (message && composerStatus) composerStatus.textContent = message;
     };
 
     const startFullscreenSpeech = async () => {
-      const text = fullscreenInput ? fullscreenInput.value.trim() : "";
-      const status = byId("fullscreen-tts-status");
+      const text = composerInput ? composerInput.value.trim() : "";
       if (!text) {
-        if (status) status.textContent = "पहले टेक्स्ट बॉक्स में पाठ लिखें।";
-        if (fullscreenInput) fullscreenInput.focus();
+        if (composerStatus) composerStatus.textContent = "पहले नीचे टेक्स्ट बॉक्स में मंत्र या श्लोक लिखें।";
+        if (composerInput) composerInput.focus();
         return;
       }
       if (text.length > 8000) {
-        if (status) status.textContent = "पाठ 8,000 अक्षरों से अधिक है; कृपया इसे छोटा करें।";
+        if (composerStatus) composerStatus.textContent = "पाठ 8,000 अक्षरों से अधिक है; कृपया इसे छोटा करें।";
         return;
       }
-      if (fullscreenPlay) fullscreenPlay.disabled = true;
-      if (status) status.textContent = "स्थानीय TTS Engine तैयार किया जा रहा है…";
+      if (!stage) return;
+      if (fullscreenButton) fullscreenButton.disabled = true;
+      if (composerStatus) composerStatus.textContent = "स्थानीय TTS Engine तैयार किया जा रहा है…";
       try {
         const ttsPage = PAGE_MODULES["jump-text"];
         await loadPageModule(ttsPage, state.navigationSequence, false);
         const instance = state.pageInstances.get(ttsPage.id);
         if (!instance) throw new Error("स्थानीय TTS मॉड्यूल लोड नहीं हो सका।");
+
+        fullscreenSpeechActive = true;
+        stage.classList.add("fullscreen-tts-speaking");
+        if (composer) composer.classList.add("hidden");
+        if (fullscreenButton) fullscreenButton.classList.add("hidden");
+
+        if (typeof stage.requestFullscreen === "function") {
+          try { await stage.requestFullscreen(); }
+          catch (_) {
+            if (composerStatus) composerStatus.textContent = "फुल स्क्रीन अनुमति उपलब्ध नहीं; स्क्रीन के भीतर मंत्र वाचन जारी रहेगा।";
+          }
+        } else if (typeof stage.webkitRequestFullscreen === "function") {
+          try { stage.webkitRequestFullscreen(); } catch (_) {}
+        }
+
         document.dispatchEvent(new CustomEvent("swar-sadhika:fullscreen-tts-request", {
           detail: { text }
         }));
       } catch (error) {
-        if (status) status.textContent = "TTS शुरू नहीं हो सका: " +
-          (error && error.message ? error.message : "अज्ञात त्रुटि");
-        if (fullscreenPlay) fullscreenPlay.disabled = false;
+        await restoreIndexComposer(
+          "TTS शुरू नहीं हो सका: " + (error && error.message ? error.message : "अज्ञात त्रुटि")
+        );
+      } finally {
+        if (fullscreenButton) fullscreenButton.disabled = false;
       }
     };
 
-    if (fullscreenButton) fullscreenButton.addEventListener("click", openFullscreenComposer);
-    if (fullscreenPlay) fullscreenPlay.addEventListener("click", startFullscreenSpeech);
-    if (fullscreenCancel) fullscreenCancel.addEventListener("click", () => {
-      document.dispatchEvent(new CustomEvent("swar-sadhika:fullscreen-tts-stop"));
-      void closeFullscreenComposer("फुल स्क्रीन पाठ मोड बंद किया गया।");
-    });
+    if (fullscreenButton) fullscreenButton.addEventListener("click", startFullscreenSpeech);
 
     document.addEventListener("swar-sadhika:fullscreen-tts-started", () => {
+      fullscreenSpeechActive = true;
       if (stage) stage.classList.add("fullscreen-tts-speaking");
-      if (fullscreenPanel) fullscreenPanel.classList.add("hidden");
+      if (composer) composer.classList.add("hidden");
+      if (fullscreenButton) fullscreenButton.classList.add("hidden");
+      if (composerStatus) composerStatus.textContent = "मंत्र का उच्चारण चल रहा है…";
     });
     document.addEventListener("swar-sadhika:fullscreen-tts-progress", event => {
-      const status = byId("fullscreen-tts-status");
-      if (status && event.detail) status.textContent = event.detail.message || "पाठ पढ़ा जा रहा है…";
+      if (composerStatus && event.detail) {
+        composerStatus.textContent = event.detail.message || "मंत्र पढ़ा जा रहा है…";
+      }
     });
     document.addEventListener("swar-sadhika:fullscreen-tts-finished", event => {
-      if (fullscreenPlay) fullscreenPlay.disabled = false;
-      void closeFullscreenComposer(event.detail && event.detail.message
-        ? event.detail.message
-        : "पाठ पूरा हुआ।");
+      void restoreIndexComposer(
+        event.detail && event.detail.message ? event.detail.message : "पूरा पाठ पढ़ लिया गया।"
+      );
     });
 
     document.addEventListener("fullscreenchange", () => {
-      if (!document.fullscreenElement && stage &&
-          (stage.classList.contains("fullscreen-tts-active") ||
-           stage.classList.contains("fullscreen-tts-speaking"))) {
+      if (fullscreenSpeechActive && !document.fullscreenElement &&
+          !(stage && stage.classList.contains("fullscreen-tts-speaking"))) {
         document.dispatchEvent(new CustomEvent("swar-sadhika:fullscreen-tts-stop"));
-        stage.classList.remove("fullscreen-tts-active", "fullscreen-tts-speaking");
-        if (fullscreenPanel) fullscreenPanel.classList.add("hidden");
-        if (fullscreenButton) fullscreenButton.classList.remove("hidden");
+        void restoreIndexComposer("फुल स्क्रीन बंद हुआ; पाठ वाचन रोक दिया गया।", false);
       }
     });
   }
