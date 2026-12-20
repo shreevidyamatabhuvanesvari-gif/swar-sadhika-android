@@ -583,18 +583,11 @@ export async function mount(context) {
     async onHide() {
       if (disposed || !pageVisible) return;
       pageVisible = false;
-      // Stop local Core tasks and await Memory Engine cleanup before permissions/storage change.
-      try { brainCore.cancelAllTasks("brain-page-hidden"); } catch (_) {}
-      try { await memoryEngine.cancelActiveTasks("brain-page-hidden"); } catch (_) {}
-      // A running user-requested probe must finish its own cleanup before
-      // its session permissions are revoked.
+      // This page is subordinate to the shared Main Brain. Hiding Nano Brain
+      // must not cancel unrelated Main Brain tasks or revoke app-session grants.
+      // A page-local diagnostic probe is allowed to finish its own cleanup.
       if (memoryProbePromise) {
         try { await memoryProbePromise; } catch (_) {}
-      }
-      if (initialized) {
-        try {
-          integration.revokeCapabilities(BRAIN_CAPABILITIES);
-        } catch (_) {}
       }
       renderPermissions();
     },
