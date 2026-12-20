@@ -11,15 +11,28 @@
   <style>
     .nav .studio-link{display:inline-flex;align-items:center;justify-content:center;min-height:38px;padding:8px 13px;border:1px solid rgba(216,200,255,.17);border-radius:999px;background:rgba(255,255,255,.055);color:#eee8ff;font-size:.82rem;font-weight:650;text-decoration:none;white-space:nowrap}
     .nav .studio-link:hover{border-color:rgba(216,200,255,.3);background:rgba(155,121,242,.15);color:#fff}
-    @media(max-width:700px){.nav .studio-link{min-height:36px;padding:7px 11px;font-size:.77rem}}
+    .nav button.brain-link{border-color:rgba(180,157,255,.34);color:#f0eaff;background:linear-gradient(145deg,rgba(118,87,217,.28),rgba(69,52,112,.34))}
+    .nav button.chat-link{border-color:rgba(242,199,123,.48);color:#2b1d2a;background:linear-gradient(120deg,#f4d69d,#eab978);box-shadow:0 5px 18px rgba(201,145,62,.14)}
+    .index-intro{display:flex;align-items:flex-end;justify-content:space-between;gap:22px}
+    .index-intro-copy{min-width:0}
+    .index-eyebrow{display:inline-block;margin:0 0 8px;color:var(--gold);font-size:.72rem;font-weight:800;letter-spacing:.1em;text-transform:uppercase}
+    .index-intro-meta{display:flex;align-items:center;gap:9px;flex-wrap:wrap;padding-bottom:5px}
+    .index-intro-meta .subtle{margin:0}
+    @media(max-width:700px){
+      .nav .studio-link{min-height:36px;padding:7px 11px;font-size:.77rem}
+      .index-intro{display:block}
+      .index-intro-meta{padding-top:14px}
+    }
   </style>
 
 </head>
 <body>
   <header class="topbar">
-    <div class="brandrow"><div class="brand">स्वर-साधिका <small>ANDROID · INDEX PANEL</small></div><span class="tag">एकल-पृष्ठ कार्यक्षेत्र</span></div>
+    <div class="brandrow"><div class="brand">स्वर-साधिका <small>LOCAL-FIRST WORKSPACE</small></div><span class="tag">मुख्य कार्यक्षेत्र</span></div>
     <nav class="nav" aria-label="मुख्य नेविगेशन">
       <button type="button" data-route="index" aria-current="page">मीडिया इंडेक्स</button>
+      <button type="button" class="brain-link" data-route="main-brain">मुख्य दिमाग</button>
+      <button type="button" class="chat-link" data-route="main-brain" data-focus-chat="true" aria-label="मुख्य दिमाग की चैट सीधे खोलें">चैट खोलें</button>
       <button type="button" data-action="jump-text">पाठ / TTS</button>
       <a class="studio-link" href="./sanskrit-display-studio.html">दृश्य स्टूडियो</a>
       <button type="button" data-route="nano-server">नैनो सर्वर</button>
@@ -31,7 +44,17 @@
   </header>
   <main>
     <section id="view-index" class="view" aria-labelledby="main-title">
-      <div class="intro"><h1 id="main-title">मीडिया इंडेक्स पैनल</h1><p>फोटो और वीडियो चुनें, 9:16 पूर्वावलोकन में देखें और पाठ को पंक्ति-दर-पंक्ति आवाज़ में सुनें।</p></div>
+      <div class="intro index-intro">
+        <div class="index-intro-copy">
+          <span class="index-eyebrow">Swar-Sadhika · मुख्य कार्यक्षेत्र</span>
+          <h1 id="main-title">मीडिया इंडेक्स</h1>
+          <p>फोटो और वीडियो व्यवस्थित करें, 9:16 पूर्वावलोकन देखें और पाठ को पंक्ति-दर-पंक्ति सुनें।</p>
+        </div>
+        <div class="index-intro-meta">
+          <span class="tag">स्थानीय इंटरफेस</span>
+          <span class="subtle">आपके मौजूदा मॉड्यूल एक ही पैनल में</span>
+        </div>
+      </div>
       <section class="panel" aria-labelledby="media-heading">
         <div class="row between"><h2 id="media-heading">फोटो / वीडियो संग्रह</h2><label class="filepick">＋ मीडिया अपलोड करें<input id="media-input" type="file" accept="image/*,video/*" multiple></label></div>
         <p class="subtle">एक या अधिक फोटो/वीडियो चुनें। अपलोड इस ब्राउज़र सत्र में स्थानीय रूप से दिखेगा; फाइल अपने-आप GitHub पर नहीं भेजी जाती।</p>
@@ -75,6 +98,15 @@
     <section id="view-avatar" class="view" hidden aria-labelledby="avatar-title">
       <div class="intro"><h1 id="avatar-title">अवतार चयन</h1><p>अपनी फोटो चुनकर मीडिया इंडेक्स पर अस्थायी अवतार के रूप में लगाएँ।</p></div>
       <div class="panel"><label class="filepick">＋ अवतार फोटो चुनें<input id="avatar-input" type="file" accept="image/*"></label><div class="row"><img id="avatar-preview" class="hidden" alt="अवतार पूर्वावलोकन"><div><p id="avatar-status" class="subtle">अभी कोई अवतार फोटो चयनित नहीं है।</p><div class="tts-actions"><button id="apply-avatar" class="btn primary" type="button" disabled>इंडेक्स पैनल पर लगाएँ</button><button id="clear-avatar" class="btn danger" type="button" disabled>अवतार हटाएँ</button></div></div></div><p class="note">फोटो केवल इस ब्राउज़र सत्र में उपयोग होती है। यह GitHub या किसी सर्वर पर अपलोड नहीं होती। पृष्ठ रीफ्रेश करने पर स्थानीय object URL समाप्त हो सकता है।</p></div>
+    </section>
+
+    <section id="view-main-brain" class="view" hidden aria-labelledby="main-brain-title">
+      <div class="intro"><h1 id="main-brain-title">मुख्य दिमाग</h1><p>संपूर्ण Swar-Sadhika App का केंद्रीय संवाद और नियंत्रण।</p></div>
+      <div id="main-brain-root" class="panel">
+        <div id="main-brain-chat-status" class="status warn" tabindex="-1">
+          Main Brain का वास्तविक स्थानीय चैट मॉड्यूल अभी इस शाखा में जोड़ा जाना शेष है। यह पैनल और नेविगेशन तैयार हैं; संवाद इंजन सक्रिय होने का दावा अभी नहीं किया जा रहा है।
+        </div>
+      </div>
     </section>
 
     <section id="view-nano-brain" class="view" hidden aria-labelledby="brain-title">
