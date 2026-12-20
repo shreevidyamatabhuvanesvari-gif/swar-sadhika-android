@@ -1140,22 +1140,37 @@ export async function mount(context) {
   }
 
   async function startReading() {
+    const reportFullscreenStartFailure = message => {
+      if (!state.fullscreenPlayback) return;
+      state.fullscreenPlayback = false;
+      doc.dispatchEvent(new win.CustomEvent("swar-sadhika:fullscreen-tts-finished", {
+        detail: { message: String(message), warning: true }
+      }));
+    };
     if (state.calibrationTesting) {
-      setStatus("पहले आवाज़ का नमूना पूरा होने दें या “समाप्त करें” दबाकर उसे रोकें।", true);
+      const message = "पहले आवाज़ का नमूना पूरा होने दें या “समाप्त करें” दबाकर उसे रोकें।";
+      setStatus(message, true);
+      reportFullscreenStartFailure(message);
       return;
     }
     if (!state.engineReady) {
-      setStatus("Native TTS Engine उपलब्ध नहीं है। Browser और Android TTS सुविधा जाँचें।", true);
+      const message = "Native TTS Engine उपलब्ध नहीं है। Browser और Android TTS सुविधा जाँचें।";
+      setStatus(message, true);
+      reportFullscreenStartFailure(message);
       return;
     }
     if (!state.voiceEntries.length) {
-      setStatus("कोई उपलब्ध स्थानीय Hindi/Sanskrit Voice नहीं मिली। Android की Text-to-Speech settings में स्थानीय Voice install/enable करें।", true);
+      const message = "कोई उपलब्ध स्थानीय Hindi/Sanskrit Voice नहीं मिली। Android की Text-to-Speech settings में स्थानीय Voice install/enable करें।";
+      setStatus(message, true);
+      reportFullscreenStartFailure(message);
       return;
     }
     const lines = ui.input.value.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
     if (!lines.length) {
-      setStatus("पहले पाठ लिखें। प्रत्येक नई पंक्ति क्रम से पढ़ी जाएगी।", true);
+      const message = "पहले पाठ लिखें। प्रत्येक नई पंक्ति क्रम से पढ़ी जाएगी।";
+      setStatus(message, true);
       ui.input.focus();
+      reportFullscreenStartFailure(message);
       return;
     }
     try { engine.analyzeText(lines.join("\n")); }
@@ -1174,8 +1189,10 @@ export async function mount(context) {
     try {
       await engine.cancel();
     } catch (error) {
-      finish("पिछला वाचन सुरक्षित रूप से रोक नहीं सका: " +
-        (error && error.message ? error.message : "TTS त्रुटि"), true);
+      const message = "पिछला वाचन सुरक्षित रूप से रोक नहीं सका: " +
+        (error && error.message ? error.message : "TTS त्रुटि");
+      finish(message, true);
+      reportFullscreenStartFailure(message);
       return;
     }
     if (generation !== state.generation || state.destroyed) return;
