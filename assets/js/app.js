@@ -160,7 +160,7 @@
     };
   }
 
-  async function loadPageModule(page, navigationSequence) {
+  async function loadPageModule(page, navigationSequence, activatePage = true) {
     const root = byId(page.root);
     if (!root) {
       if (navigationSequence === state.navigationSequence) {
@@ -213,6 +213,7 @@
     }
 
     if (navigationSequence !== state.navigationSequence || !instance) return;
+    if (!activatePage) return;
 
     state.activePage = page;
     if (instance.activated) {
@@ -471,7 +472,103 @@
     if (removeButton) removeButton.addEventListener("click", removeSelectedMedia);
 
     const fullscreenButton = byId("fullscreen-btn");
-    if (fullscreenButton) fullscreenButton.addEventListener("click", requestMediaFullscreen);
+    const fullscreenPanel = byId("fullscreen-tts-panel");
+    const fullscreenInput = byId("fullscreen-tts-input");
+    const fullscreenPlay = byId("fullscreen-tts-play");
+    const fullscreenCancel = byId("fullscreen-tts-cancel");
+    const stage = byId("media-stage");
+
+    const closeFullscreenComposer = async (message) => {
+      if (stage) {
+        stage.classList.remove("fullscreen-tts-active", "fullscreen-tts-speaking");
+      }
+      if (fullscreenPanel) fullscreenPanel.classList.add("hidden");
+      if (fullscreenButton) fullscreenButton.classList.remove("hidden");
+      if (document.fullscreenElement === stage && document.exitFullscreen) {
+        try { await document.exitFullscreen(); } catch (_) {}
+      } else if (document.webkitFullscreenElement === stage && document.webkitExitFullscreen) {
+        try { document.webkitExitFullscreen(); } catch (_) {}
+      }
+      if (message && byId("media-status")) setText("media-status", message);
+    };
+
+    const openFullscreenComposer = async () => {
+      if (!stage || !fullscreenPanel) return;
+      stage.classList.add("fullscreen-tts-active");
+      fullscreenPanel.classList.remove("hidden");
+      if (fullscreenButton) fullscreenButton.classList.add("hidden");
+      if (typeof stage.requestFullscreen === "function") {
+        try { await stage.requestFullscreen(); }
+        catch (error) {
+          setText("media-status", "फुल स्क्रीन अनुमति उपलब्ध नहीं; स्क्रीन के भीतर पाठ मोड खुला है।");
+        }
+      } else if (typeof stage.webkitRequestFullscreen === "function") {
+        try { stage.webkitRequestFullscreen(); } catch (_) {}
+      }
+      if (fullscreenInput) fullscreenInput.focus();
+    };
+
+    const startFullscreenSpeech = async () => {
+      const text = fullscreenInput ? fullscreenInput.value.trim() : "";
+      const status = byId("fullscreen-tts-status");
+      if (!text) {
+        if (status) status.textContent = "पहले टेक्स्ट बॉक्स में पाठ लिखें।";
+        if (fullscreenInput) fullscreenInput.focus();
+        return;
+      }
+      if (text.length > 8000) {
+        if (status) status.textContent = "पाठ 8,000 अक्षरों से अधिक है; कृपया इसे छोटा करें।";
+        return;
+      }
+      if (fullscreenPlay) fullscreenPlay.disabled = true;
+      if (status) status.textContent = "स्थानीय TTS Engine तैयार किया जा रहा है…";
+      try {
+        const ttsPage = PAGE_MODULES["jump-text"];
+        await loadPageModule(ttsPage, state.navigationSequence, false);
+        const instance = state.pageInstances.get(ttsPage.id);
+        if (!instance) throw new Error("स्थानीय TTS मॉड्यूल लोड नहीं हो सका।");
+        document.dispatchEvent(new CustomEvent("swar-sadhika:fullscreen-tts-request", {
+          detail: { text }
+        }));
+      } catch (error) {
+        if (status) status.textContent = "TTS शुरू नहीं हो सका: " +
+          (error && error.message ? error.message : "अज्ञात त्रुटि");
+        if (fullscreenPlay) fullscreenPlay.disabled = false;
+      }
+    };
+
+    if (fullscreenButton) fullscreenButton.addEventListener("click", openFullscreenComposer);
+    if (fullscreenPlay) fullscreenPlay.addEventListener("click", startFullscreenSpeech);
+    if (fullscreenCancel) fullscreenCancel.addEventListener("click", () => {
+      document.dispatchEvent(new CustomEvent("swar-sadhika:fullscreen-tts-stop"));
+      void closeFullscreenComposer("फुल स्क्रीन पाठ मोड बंद किया गया।");
+    });
+
+    document.addEventListener("swar-sadhika:fullscreen-tts-started", () => {
+      if (stage) stage.classList.add("fullscreen-tts-speaking");
+      if (fullscreenPanel) fullscreenPanel.classList.add("hidden");
+    });
+    document.addEventListener("swar-sadhika:fullscreen-tts-progress", event => {
+      const status = byId("fullscreen-tts-status");
+      if (status && event.detail) status.textContent = event.detail.message || "पाठ पढ़ा जा रहा है…";
+    });
+    document.addEventListener("swar-sadhika:fullscreen-tts-finished", event => {
+      if (fullscreenPlay) fullscreenPlay.disabled = false;
+      void closeFullscreenComposer(event.detail && event.detail.message
+        ? event.detail.message
+        : "पाठ पूरा हुआ।");
+    });
+
+    document.addEventListener("fullscreenchange", () => {
+      if (!document.fullscreenElement && stage &&
+          (stage.classList.contains("fullscreen-tts-active") ||
+           stage.classList.contains("fullscreen-tts-speaking"))) {
+        document.dispatchEvent(new CustomEvent("swar-sadhika:fullscreen-tts-stop"));
+        stage.classList.remove("fullscreen-tts-active", "fullscreen-tts-speaking");
+        if (fullscreenPanel) fullscreenPanel.classList.add("hidden");
+        if (fullscreenButton) fullscreenButton.classList.remove("hidden");
+      }
+    });
   }
 
   function safeRegistryPath(path) {
