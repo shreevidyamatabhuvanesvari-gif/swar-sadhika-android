@@ -232,7 +232,7 @@
     }
   }
 
-  async function navigate(key) {
+  async function navigate(key, options = {}) {
     const page = PAGE_MODULES[key];
     // The index view owns the TTS controls. Treat its TTS module as the active
     // page too, so leaving Index pauses it and returning to Index invokes onShow.
@@ -267,6 +267,19 @@
         const textSection = byId("text-section");
         if (textSection) {
           textSection.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      }
+      if (navigationSequence === state.navigationSequence &&
+          key === "main-brain" && options && options.focusChat === true) {
+        const chatInput = byId("view-main-brain") &&
+          byId("view-main-brain").querySelector(".main-brain-input");
+        if (chatInput && !chatInput.disabled) {
+          chatInput.focus({ preventScroll: true });
+          chatInput.scrollIntoView({ behavior: "smooth", block: "center" });
+        } else {
+          const chatPanel = byId("view-main-brain") &&
+            byId("view-main-brain").querySelector(".main-brain-chat");
+          if (chatPanel) chatPanel.scrollIntoView({ behavior: "smooth", block: "center" });
         }
       }
     } else {
@@ -843,7 +856,9 @@
       if (button.dataset.action === "jump-text") {
         navigate("jump-text");
       } else if (button.dataset.route) {
-        navigate(button.dataset.route);
+        navigate(button.dataset.route, {
+          focusChat: button.dataset.focusChat === "true"
+        });
       }
     });
   }
