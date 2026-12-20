@@ -14,6 +14,7 @@ import { selfTest as runIntegrationSelfTest } from "./brain-integration-foundati
 import { selfTest as runBrainCoreSelfTest } from "./brain-core-part2.js";
 import { selfTest as runBrainMemorySelfTest } from "./brain-memory-engine-part2.js";
 import { selfTest as runNanoBrainPageSelfTest } from "../pages/page-nano-brain-part2.js";
+import { selfTest as runMainBrainPageSelfTest } from "../pages/page-main-brain-part2.js";
 
 export const BRAIN_FOUNDATION_SELFTEST_VERSION_PART2 = "1.2.0";
 
@@ -47,6 +48,11 @@ const SUITES = Object.freeze([
     id: "nano-brain-page",
     name: "Nano Brain Page",
     run: runNanoBrainPageSelfTest
+  }),
+  Object.freeze({
+    id: "main-brain-page",
+    name: "Main Brain Page — deterministic symbolic engine",
+    run: runMainBrainPageSelfTest
   })
 ]);
 
