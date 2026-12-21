@@ -2009,13 +2009,21 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         "navigations=" + app.navigations.join(",") + "; chat tail=" + navigationChat);
 
       const automaticPanel = root.querySelector(".main-brain-learning-panel");
-      const automaticToggle = automaticPanel && automaticPanel.querySelector("button");
-      const automaticStatus = automaticPanel && automaticPanel.querySelector(".status");
-      const automaticCount = automaticPanel && automaticPanel.querySelector("p");
+      const automaticToggle = automaticPanel && automaticPanel.children[3] &&
+        automaticPanel.children[3].children[0];
+      const automaticStatus = automaticPanel && automaticPanel.children[1];
+      const automaticCount = automaticPanel && automaticPanel.children[2];
+      const automaticPanelDiagnostic = automaticPanel
+        ? "children=" + automaticPanel.children.length +
+          "; button=" + (automaticToggle && automaticToggle.textContent) +
+          "; status=" + (automaticStatus && automaticStatus.textContent) +
+          "; count=" + (automaticCount && automaticCount.textContent)
+        : "automatic panel missing";
       check("runtime-automatic-learning-panel-renders-default-off",
         Boolean(automaticToggle && automaticStatus && automaticCount) &&
         automaticToggle.textContent === "स्वचालित सीखना चालू करें" &&
-        automaticStatus.textContent.includes("बंद"));
+        automaticStatus.textContent.includes("बंद"),
+        automaticPanelDiagnostic);
 
       if (automaticToggle) {
         const deniedClick = new RuntimeEvent("click");
@@ -2035,7 +2043,7 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
 
         await controller.core.runTask("main-brain.app-status", {}, {});
         await controller.flushAutomaticLearning();
-        await refreshStatus();
+        await mounted.onShow();
         check("runtime-automatic-learning-counts-persisted-core-outcomes",
           automaticCount.textContent.includes("संचित अनुभव: 1") &&
           (await controller.listAutomaticObservations({ limit: 10 })).total === 1);
