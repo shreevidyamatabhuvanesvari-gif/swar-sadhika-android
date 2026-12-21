@@ -20,7 +20,7 @@ import {
 } from "./brain-symbolic-reasoning-engine-part2.js";
 import { cloneSafeJsonPart2 } from "./brain-security-part2.js";
 
-export const BRAIN_REASONING_ENGINE_VERSION_PART2 = "1.0.1";
+export const BRAIN_REASONING_ENGINE_VERSION_PART2 = "1.1.0";
 export const BRAIN_REASONING_ENGINE_ID_PART2 = "brain.reasoning.analyze";
 export const BRAIN_REASONING_ENGINE_MODE_PART2 = "deterministic-contextual-symbolic";
 
@@ -338,24 +338,31 @@ function makeResult({
   calculation
 }) {
   const validated = validateSymbolicResult(symbolicResult);
-  const facts = validated.facts.slice();
-  facts.push(Object.freeze({
+  const contextFacts = [Object.freeze({
     id: "reasoning.context.message-count",
     value: String(contextStatus.messageCount),
     source: "validated-local-conversation-context",
     confidence: 1
-  }));
+  })];
   if (contextStatus.status === "resolved") {
-    facts.push(Object.freeze({
+    contextFacts.push(Object.freeze({
       id: "reasoning.context.resolved-route",
       value: contextStatus.route,
       source: "previous-explicit-user-navigation-request",
       confidence: 1
     }));
   }
+  // Reserve the bounded tail for context facts so full Symbolic outputs cannot
+  // silently evict the provenance needed to explain a resolved follow-up.
+  const facts = validated.facts
+    .slice(0, Math.max(0, MAX_FACTS - contextFacts.length))
+    .concat(contextFacts)
+    .slice(0, MAX_FACTS);
 
-  const evidence = validated.evidence.concat(extraEvidence).slice(0, MAX_EVIDENCE);
-  const assumptions = validated.assumptions.concat(extraAssumptions).slice(0, MAX_ASSUMPTIONS);
+  // Context-derived evidence and assumptions are first-class decision
+  // provenance; prioritize them while retaining the public collection bounds.
+  const evidence = extraEvidence.concat(validated.evidence).slice(0, MAX_EVIDENCE);
+  const assumptions = extraAssumptions.concat(validated.assumptions).slice(0, MAX_ASSUMPTIONS);
   const status = decision.kind === "dispatch" ? "dispatch-required"
     : decision.kind === "unsupported" ? "unsupported"
       : decision.kind === "clarify" ? "clarification-required"
@@ -886,6 +893,74 @@ export async function selfTest() {
       unresolved.status === "clarification-required" &&
       unresolved.decision.kind === "clarify" &&
       unresolved.decision.requiredSkill === null);
+
+    let boundedEngine = null;
+    try {
+      const fullSymbolicResult = {
+        schema: "swar-sadhika.brain-symbolic-reasoning-result",
+        schemaVersion: 1,
+        mode: BRAIN_SYMBOLIC_REASONING_ENGINE_MODE_PART2,
+        intent: "navigate",
+        status: "dispatch-required",
+        answer: "Bounded context provenance test",
+        confidence: 1,
+        facts: Array.from({ length: MAX_FACTS }, (_, index) => ({
+          id: "symbolic.fact." + index,
+          value: index,
+          source: "bounded-self-test",
+          confidence: 1
+        })),
+        assumptions: Array.from({ length: MAX_ASSUMPTIONS }, (_, index) =>
+          "symbolic assumption " + index),
+        evidence: Array.from({ length: MAX_EVIDENCE }, (_, index) => ({
+          kind: "deterministic-rule",
+          ruleId: "symbolic.evidence." + index,
+          statement: "symbolic evidence " + index,
+          confidence: 1
+        })),
+        requiredSkill: "main-brain.app-navigation",
+        skillInput: { route: "jump-text" },
+        route: "jump-text"
+      };
+      const boundedSymbolicEngine = {
+        initialize() { return { state: "ready" }; },
+        classify() { return { intent: "navigate", route: "jump-text" }; },
+        reason() { return fullSymbolicResult; },
+        diagnostics() {
+          return {
+            version: BRAIN_SYMBOLIC_REASONING_ENGINE_VERSION_PART2,
+            mode: BRAIN_SYMBOLIC_REASONING_ENGINE_MODE_PART2,
+            localOnly: true
+          };
+        },
+        async dispose() { return true; }
+      };
+      boundedEngine = createBrainReasoningEnginePart2({
+        core: createTestCore(),
+        host: globalThis,
+        symbolicEngine: boundedSymbolicEngine
+      });
+      boundedEngine.initialize();
+      const boundedFollowUp = boundedEngine.analyze({
+        text: "उसे खोलें",
+        context: { messages: [{ role: "user", content: "TTS खोलें" }] }
+      });
+      check("context-facts-are-preserved-within-maximum-fact-bound",
+        boundedFollowUp.facts.length === MAX_FACTS &&
+        boundedFollowUp.facts.some(item => item.id === "reasoning.context.message-count") &&
+        boundedFollowUp.facts.some(item => item.id === "reasoning.context.resolved-route"));
+      check("follow-up-context-evidence-is-preserved-within-evidence-bound",
+        boundedFollowUp.evidence.length === MAX_EVIDENCE &&
+        boundedFollowUp.evidence[0].ruleId === "context.previous-explicit-navigation");
+      check("follow-up-context-assumption-is-preserved-within-assumption-bound",
+        boundedFollowUp.assumptions.length === MAX_ASSUMPTIONS &&
+        boundedFollowUp.assumptions[0].includes("पिछली स्पष्ट User Navigation Request"));
+    } catch (error) {
+      check("bounded-context-provenance-regression-unexpected-error", false,
+        error && error.message ? error.message : String(error));
+    } finally {
+      if (boundedEngine) await boundedEngine.dispose();
+    }
 
     async function injectedDispatchRejected(injectedResult, expectedCode) {
       let isolated = null;
