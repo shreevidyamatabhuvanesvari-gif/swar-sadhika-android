@@ -13,7 +13,7 @@ import { createBrainCorePart2 } from "../brain/brain-core-part2.js";
 import { createBrainMemoryEnginePart2 } from "../brain/brain-memory-engine-part2.js";
 import { createBrainKnowledgeEnginePart2 } from "../brain/brain-knowledge-engine-part2.js";
 
-export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.0.0";
+export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.1.0";
 export const MAIN_BRAIN_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
 
 const CONTROLLER_KEY = "brain.main-controller.part2";
@@ -622,9 +622,34 @@ function createMainBrainControllerPart2(options = {}) {
     throw new Error("अमान्य Memory Permission mode.");
   }
 
-  async function requestKnowledgePermission(event) {
+  async function requestKnowledgePermission(event, mode = "read") {
     if (state !== "ready") throw new Error("Main Brain Foundation अभी Ready नहीं है।");
-    return knowledge.requestPermissions(event, { read: true, propose: false });
+    if (mode === "read") return knowledge.requestPermissions(event, { read: true });
+    if (mode === "propose") return knowledge.requestPermissions(event, { propose: true });
+    if (mode === "review") return knowledge.requestPermissions(event, { read: true, review: true });
+    throw new Error("अमान्य Knowledge Permission mode।");
+  }
+
+  async function listKnowledgeRecords(options = {}) {
+    if (state !== "ready") throw new Error("Main Brain Foundation अभी Ready नहीं है।");
+    return knowledge.list(options);
+  }
+
+  async function searchKnowledgeRecords(query, options = {}) {
+    if (state !== "ready") throw new Error("Main Brain Foundation अभी Ready नहीं है।");
+    return knowledge.search(query, options);
+  }
+
+  async function proposeKnowledgeRecord(record, event) {
+    if (state !== "ready") throw new Error("Main Brain Foundation अभी Ready नहीं है।");
+    const approval = knowledge.issueWriteApproval(event);
+    return knowledge.propose(record, approval);
+  }
+
+  async function reviewKnowledgeRecord(recordId, decision, event, note = "") {
+    if (state !== "ready") throw new Error("Main Brain Foundation अभी Ready नहीं है।");
+    const approval = knowledge.issueWriteApproval(event);
+    return knowledge.review(recordId, decision, approval, note);
   }
 
   async function saveConversation(text, event) {
@@ -664,6 +689,10 @@ function createMainBrainControllerPart2(options = {}) {
     respond,
     requestMemoryPermission,
     requestKnowledgePermission,
+    listKnowledgeRecords,
+    searchKnowledgeRecords,
+    proposeKnowledgeRecord,
+    reviewKnowledgeRecord,
     saveConversation,
     dispose,
     core,
@@ -765,6 +794,17 @@ export async function mount(context) {
     ".main-brain-quick-actions .btn,.main-brain-permissions .btn{flex:1 1 145px}",
     ".main-brain-plan{margin:8px 0 0;padding-left:22px;color:var(--muted);font-size:.82rem}",
     ".main-brain-evidence{margin-top:7px;color:var(--muted);font-size:.74rem}",
+    ".main-brain-knowledge-list{display:grid;gap:9px;margin-top:10px}",
+    ".main-brain-knowledge-item{padding:11px;border:1px solid rgba(207,190,255,.18);border-radius:12px;background:rgba(14,11,28,.32)}",
+    ".main-brain-knowledge-item h3{margin:0 0 6px;font-size:1rem}",
+    ".main-brain-knowledge-item p{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}",
+    ".main-brain-knowledge-meta{font-size:.78rem;color:var(--muted)}",
+    ".main-brain-knowledge-actions{display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}",
+    ".main-brain-knowledge-form{display:grid;gap:8px;margin-top:12px}",
+    ".main-brain-knowledge-form input,.main-brain-knowledge-form textarea,.main-brain-knowledge-form select{width:100%;min-width:0}",
+    ".main-brain-knowledge-form textarea{min-height:90px}",
+    ".main-brain-knowledge-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}",
+    "@media(max-width:460px){.main-brain-knowledge-grid{grid-template-columns:1fr}}
     "@media(max-width:460px){.main-brain-status-grid{grid-template-columns:1fr}}"
   ].join("\n");
   root.appendChild(style);
@@ -826,12 +866,114 @@ export async function mount(context) {
   memoryWriteButton.type = "button";
   const knowledgeReadButton = createElement(doc, "button", "btn", "स्थानीय ज्ञान पढ़ने की अनुमति");
   knowledgeReadButton.type = "button";
+  const knowledgeProposePermissionButton = createElement(doc, "button", "btn", "ज्ञान प्रस्ताव की अनुमति");
+  knowledgeProposePermissionButton.type = "button";
+  const knowledgeReviewPermissionButton = createElement(doc, "button", "btn", "ज्ञान समीक्षा की अनुमति");
+  knowledgeReviewPermissionButton.type = "button";
   const saveConversationButton = createElement(doc, "button", "btn primary", "यह बातचीत स्मृति में सुरक्षित करें");
   saveConversationButton.type = "button";
-  permissionActions.append(memoryReadButton, memoryWriteButton, knowledgeReadButton, saveConversationButton);
+  permissionActions.append(memoryReadButton, memoryWriteButton, knowledgeReadButton,
+    knowledgeProposePermissionButton, knowledgeReviewPermissionButton, saveConversationButton);
   permissionPanel.append(permissionStatus, permissionActions,
     createElement(doc, "p", "note",
-      "स्मृति और ज्ञान इसी डिवाइस के स्थानीय Storage में रहेंगे। किसी अनुमति को अपने-आप सक्रिय नहीं किया जाता। बातचीत सुरक्षित करने के लिए अलग क्लिक आवश्यक है।"));
+      "स्मृति और ज्ञान इसी डिवाइस के स्थानीय Storage में रहेंगे। पढ़ना, प्रस्ताव देना और समीक्षा करना अलग-अलग अनुमतियाँ हैं। बातचीत सुरक्षित करने के लिए अलग क्लिक आवश्यक है।"));
+
+  const knowledgePanel = createElement(doc, "section", "panel main-brain-knowledge-panel");
+  knowledgePanel.appendChild(createElement(doc, "h2", "", "स्थानीय ज्ञान-संग्रह"));
+  const knowledgeStatus = createElement(doc, "div", "status",
+    "स्वीकृत ज्ञान देखने के लिए स्थानीय Knowledge Read अनुमति दें।");
+  knowledgeStatus.setAttribute("role", "status");
+  knowledgeStatus.setAttribute("aria-live", "polite");
+  const knowledgeSummary = createElement(doc, "p", "subtle", "ज्ञान अभिलेख: अनुमति आवश्यक");
+  const knowledgeToolbar = createElement(doc, "div", "main-brain-knowledge-actions");
+  const knowledgeRefreshButton = createElement(doc, "button", "btn", "ज्ञान-संग्रह पुनः पढ़ें");
+  knowledgeRefreshButton.type = "button";
+  knowledgeToolbar.appendChild(knowledgeRefreshButton);
+
+  const knowledgeSearchLabel = createElement(doc, "label", "", "स्वीकृत ज्ञान खोजें");
+  const knowledgeSearchInput = createElement(doc, "input", "main-brain-input");
+  knowledgeSearchInput.type = "search";
+  knowledgeSearchInput.maxLength = 200;
+  knowledgeSearchInput.placeholder = "उदाहरण: शिव ध्यान, संस्कृत व्याकरण";
+  knowledgeSearchInput.setAttribute("aria-label", "स्थानीय ज्ञान खोज");
+  knowledgeSearchLabel.appendChild(knowledgeSearchInput);
+  const knowledgeSearchButton = createElement(doc, "button", "btn", "स्थानीय ज्ञान खोजें");
+  knowledgeSearchButton.type = "button";
+  const knowledgeResults = createElement(doc, "div", "main-brain-knowledge-list");
+  knowledgeResults.setAttribute("aria-live", "polite");
+
+  const proposalHeading = createElement(doc, "h3", "", "नया ज्ञान प्रस्ताव");
+  const proposalForm = createElement(doc, "div", "main-brain-knowledge-form");
+  const proposalTitle = createElement(doc, "input");
+  proposalTitle.type = "text";
+  proposalTitle.maxLength = 180;
+  proposalTitle.placeholder = "ज्ञान का शीर्षक";
+  proposalTitle.setAttribute("aria-label", "ज्ञान प्रस्ताव शीर्षक");
+  const proposalType = createElement(doc, "select");
+  proposalType.setAttribute("aria-label", "ज्ञान का प्रकार");
+  for (const [value, label] of [
+    ["concept", "सामान्य अवधारणा"], ["shloka", "श्लोक"], ["mantra", "मंत्र"],
+    ["stotra", "स्तोत्र"], ["richa", "ऋचा"], ["sutra", "सूत्र"],
+    ["grammar", "व्याकरण"], ["pronunciation", "उच्चारण"],
+    ["historical-claim", "ऐतिहासिक दावा"], ["other", "अन्य"]
+  ]) {
+    const option = createElement(doc, "option", "", label);
+    option.value = value;
+    proposalType.appendChild(option);
+  }
+  const proposalContent = createElement(doc, "textarea");
+  proposalContent.maxLength = 32768;
+  proposalContent.placeholder = "ज्ञान का मूल पाठ / विवरण";
+  proposalContent.setAttribute("aria-label", "ज्ञान प्रस्ताव सामग्री");
+  const proposalLanguage = createElement(doc, "input");
+  proposalLanguage.type = "text";
+  proposalLanguage.maxLength = 12;
+  proposalLanguage.value = "hi";
+  proposalLanguage.placeholder = "भाषा कोड, जैसे hi या sa";
+  proposalLanguage.setAttribute("aria-label", "ज्ञान की भाषा");
+  const proposalSourceTitle = createElement(doc, "input");
+  proposalSourceTitle.type = "text";
+  proposalSourceTitle.maxLength = 512;
+  proposalSourceTitle.placeholder = "स्रोत का नाम / पुस्तक / ग्रंथ";
+  proposalSourceTitle.setAttribute("aria-label", "ज्ञान का स्रोत शीर्षक");
+  const proposalSourceKind = createElement(doc, "select");
+  proposalSourceKind.setAttribute("aria-label", "स्रोत का प्रकार");
+  for (const [value, label] of [
+    ["primary", "मूल / प्राथमिक स्रोत"], ["secondary", "द्वितीयक स्रोत"],
+    ["oral-tradition", "मौखिक परंपरा"], ["user-supplied", "उपयोगकर्ता द्वारा दिया गया"],
+    ["unknown", "अज्ञात स्रोत"]
+  ]) {
+    const option = createElement(doc, "option", "", label);
+    option.value = value;
+    proposalSourceKind.appendChild(option);
+  }
+  const proposalSourceLocator = createElement(doc, "input");
+  proposalSourceLocator.type = "text";
+  proposalSourceLocator.maxLength = 512;
+  proposalSourceLocator.placeholder = "अध्याय / श्लोक / पृष्ठ / स्थान";
+  proposalSourceLocator.setAttribute("aria-label", "स्रोत स्थान");
+  const proposalTags = createElement(doc, "input");
+  proposalTags.type = "text";
+  proposalTags.maxLength = 960;
+  proposalTags.placeholder = "टैग, अल्पविराम से अलग करें";
+  proposalTags.setAttribute("aria-label", "ज्ञान टैग");
+  const proposalSubmitButton = createElement(doc, "button", "btn primary", "ज्ञान प्रस्ताव सुरक्षित करें");
+  proposalSubmitButton.type = "button";
+  const proposalActions = createElement(doc, "div", "main-brain-knowledge-actions");
+  proposalActions.appendChild(proposalSubmitButton);
+  const proposalGrid = createElement(doc, "div", "main-brain-knowledge-grid");
+  proposalGrid.append(proposalTitle, proposalType, proposalLanguage, proposalSourceKind,
+    proposalSourceTitle, proposalSourceLocator, proposalTags);
+  proposalForm.append(proposalGrid, proposalContent, proposalActions);
+
+  knowledgePanel.append(
+    knowledgeStatus, knowledgeSummary, knowledgeToolbar,
+    knowledgeSearchLabel, knowledgeSearchButton, knowledgeResults,
+    proposalHeading,
+    createElement(doc, "p", "note",
+      "प्रस्ताव पहले ‘प्रस्तावित’ स्थिति में सुरक्षित होगा। वह स्वतः स्वीकृत ज्ञान नहीं बनेगा। स्वीकार/अस्वीकार करने के लिए अलग Review अनुमति और प्रत्येक निर्णय की पुष्टि आवश्यक है।"),
+    proposalForm
+  );
 
   const chatPanel = createElement(doc, "section", "panel");
   chatPanel.appendChild(createElement(doc, "h2", "", "मुख्य दिमाग से संवाद"));
@@ -869,7 +1011,7 @@ export async function mount(context) {
     "• स्पष्ट हिंदी/अंग्रेज़ी commands की पहचान\n• सुरक्षित अंकगणित और तारीख/समय\n• वास्तविक App/Storage/Brain diagnostics\n• स्वीकृत route पर App नेविगेशन\n• अनुमति मिलने पर निजी Memory और accepted Knowledge की खोज\n\nयह संस्करण स्वयं प्रशिक्षित Neural Model, स्वतः तथ्य-सत्यापन या मनुष्य-जैसा मुक्त-रूप reasoning उपलब्ध होने का दावा नहीं करता।");
   capabilityPanel.appendChild(capabilityText);
 
-  shell.append(overview, appPanel, permissionPanel, chatPanel, capabilityPanel);
+  shell.append(overview, appPanel, permissionPanel, knowledgePanel, chatPanel, capabilityPanel);
   root.appendChild(shell);
 
   function addMessage(role, text, options = {}) {
@@ -963,13 +1105,191 @@ export async function mount(context) {
     }
   }
 
-  async function onKnowledgePermission(event) {
+  function getKnowledgeGrants() {
+    return controller.core.getGrantedCapabilities();
+  }
+
+  function renderKnowledgeRecords(records, includeReviews = true) {
+    knowledgeResults.replaceChildren();
+    if (!records.length) {
+      knowledgeResults.appendChild(createElement(doc, "p", "subtle", "इस दृश्य में कोई ज्ञान अभिलेख उपलब्ध नहीं है।"));
+      return;
+    }
+    for (const record of records) {
+      const card = createElement(doc, "article", "main-brain-knowledge-item");
+      card.dataset.knowledgeId = record.id;
+      card.appendChild(createElement(doc, "h3", "", record.title));
+      card.appendChild(createElement(doc, "p", "main-brain-knowledge-meta",
+        "प्रकार: " + record.type + " · स्थिति: " +
+        (record.status === "accepted" ? "स्वीकृत" : record.status === "rejected" ? "अस्वीकृत" : "प्रस्तावित") +
+        " · भाषा: " + record.language));
+      card.appendChild(createElement(doc, "p", "", record.content));
+      const source = record.source || {};
+      card.appendChild(createElement(doc, "p", "main-brain-knowledge-meta",
+        "स्रोत: " + (source.title || "अज्ञात") +
+        (source.locator ? " · " + source.locator : "") +
+        " · स्रोत प्रकार: " + (source.kind || "unknown") +
+        " · विश्वास स्तर: " + Math.round((record.confidence || 0) * 100) + "%"));
+      if (record.review && includeReviews) {
+        card.appendChild(createElement(doc, "p", "main-brain-knowledge-meta",
+          "समीक्षा: " + record.review.decision +
+          (record.review.note ? " · " + record.review.note : "")));
+      }
+      if (record.status === "proposed" &&
+          getKnowledgeGrants().has("knowledge.propose") &&
+          getKnowledgeGrants().has("memory.read") &&
+          getKnowledgeGrants().has("memory.write")) {
+        const actions = createElement(doc, "div", "main-brain-knowledge-actions");
+        for (const [decision, label] of [["accepted", "स्वीकृत करें"], ["rejected", "अस्वीकृत करें"]]) {
+          const button = createElement(doc, "button", "btn", label);
+          button.type = "button";
+          button.dataset.knowledgeReview = decision;
+          button.dataset.knowledgeId = record.id;
+          actions.appendChild(button);
+        }
+        card.appendChild(actions);
+      }
+      knowledgeResults.appendChild(card);
+    }
+  }
+
+  async function refreshKnowledgeRecords() {
     try {
-      const granted = await controller.requestKnowledgePermission(event);
-      setStatus(permissionStatus,
-        "Knowledge Read के लिए स्वीकृत अधिकार: " + (granted.join(", ") || "कोई नहीं"));
+      const grants = getKnowledgeGrants();
+      if (!grants.has("knowledge.read") || !grants.has("memory.read")) {
+        knowledgeSummary.textContent = "ज्ञान अभिलेख: पढ़ने की अनुमति आवश्यक";
+        setStatus(knowledgeStatus,
+          "Knowledge Read बंद है। अलग अनुमति देकर ही स्थानीय ज्ञान सूची पढ़ी जाएगी।", true);
+        knowledgeResults.replaceChildren(
+          createElement(doc, "p", "subtle", "स्थानीय Knowledge Storage अभी पढ़ा नहीं गया है।")
+        );
+        return;
+      }
+      const result = await controller.listKnowledgeRecords({ limit: 100 });
+      const records = Array.isArray(result.records) ? result.records : [];
+      const proposed = records.filter(item => item.status === "proposed").length;
+      const accepted = records.filter(item => item.status === "accepted").length;
+      const rejected = records.filter(item => item.status === "rejected").length;
+      knowledgeSummary.textContent = "कुल " + records.length + " · स्वीकृत " + accepted +
+        " · प्रस्तावित " + proposed + " · अस्वीकृत " + rejected +
+        (result.truncated ? " · सूची सीमित" : "");
+      setStatus(knowledgeStatus,
+        "स्थानीय Knowledge Storage पढ़ा गया। खोज केवल स्वीकृत अभिलेख दिखाती है; प्रस्ताव अलग समीक्षा तक निष्क्रिय रहेंगे।");
+      renderKnowledgeRecords(records);
     } catch (error) {
-      setStatus(permissionStatus, "Knowledge अनुमति नहीं मिली: " + (error && error.message || String(error)), true);
+      setStatus(knowledgeStatus,
+        "Knowledge सूची पढ़ने में त्रुटि: " + (error && error.message || String(error)), true);
+    }
+  }
+
+  async function onKnowledgePermission(event, mode = "read") {
+    const label = mode === "read" ? "Read" : mode === "propose" ? "Propose" : "Review";
+    try {
+      const granted = await controller.requestKnowledgePermission(event, mode);
+      setStatus(permissionStatus,
+        "Knowledge " + label + " के लिए स्वीकृत अधिकार: " + (granted.join(", ") || "कोई नहीं"));
+      if (mode === "read" || mode === "review") await refreshKnowledgeRecords();
+    } catch (error) {
+      setStatus(permissionStatus,
+        "Knowledge " + label + " अनुमति नहीं मिली: " + (error && error.message || String(error)), true);
+    }
+  }
+
+  async function onKnowledgeSearch() {
+    const query = safeString(knowledgeSearchInput.value, 200);
+    if (!query) {
+      setStatus(knowledgeStatus, "ज्ञान खोजने के लिए प्रश्न / शब्द लिखें।", true);
+      knowledgeSearchInput.focus();
+      return;
+    }
+    try {
+      const result = await controller.searchKnowledgeRecords(query, { limit: 20 });
+      const records = (result.results || []).map(item => item.record).filter(Boolean);
+      setStatus(knowledgeStatus,
+        "स्वीकृत स्थानीय ज्ञान में " + records.length + " परिणाम मिले। Proposed अभिलेख डिफ़ॉल्ट खोज में शामिल नहीं हैं।");
+      renderKnowledgeRecords(records, false);
+    } catch (error) {
+      setStatus(knowledgeStatus,
+        "ज्ञान खोज उपलब्ध नहीं: " + (error && error.message || String(error)), true);
+    }
+  }
+
+  async function onKnowledgeProposal(event) {
+    if (disposed) return;
+    const grants = getKnowledgeGrants();
+    if (!grants.has("knowledge.propose") || !grants.has("memory.write")) {
+      setStatus(knowledgeStatus, "पहले अलग ‘ज्ञान प्रस्ताव की अनुमति’ दें।", true);
+      return;
+    }
+    const title = safeString(proposalTitle.value, 180);
+    const content = safeString(proposalContent.value, 32768);
+    const sourceTitle = safeString(proposalSourceTitle.value, 512);
+    if (!title || !content || !sourceTitle) {
+      setStatus(knowledgeStatus, "शीर्षक, ज्ञान सामग्री और स्रोत का नाम आवश्यक हैं।", true);
+      return;
+    }
+    if (typeof win.confirm !== "function" ||
+        !win.confirm("यह सामग्री केवल ‘प्रस्तावित’ Knowledge Record के रूप में स्थानीय Memory में सुरक्षित होगी। इसे स्वतः स्वीकृत नहीं माना जाएगा। आगे बढ़ें?")) {
+      setStatus(knowledgeStatus, "Knowledge प्रस्ताव उपयोगकर्ता की पुष्टि के बिना सुरक्षित नहीं किया गया।", true);
+      return;
+    }
+    proposalSubmitButton.disabled = true;
+    try {
+      const record = {
+        type: proposalType.value,
+        title,
+        content,
+        language: safeString(proposalLanguage.value, 12) || "hi",
+        tags: safeString(proposalTags.value, 960).split(",").map(item => item.trim()).filter(Boolean),
+        source: {
+          kind: proposalSourceKind.value,
+          title: sourceTitle,
+          locator: safeString(proposalSourceLocator.value, 512)
+        },
+        confidence: 0.5,
+        importance: 3
+      };
+      const saved = await controller.proposeKnowledgeRecord(record, event);
+      proposalTitle.value = "";
+      proposalContent.value = "";
+      proposalSourceTitle.value = "";
+      proposalSourceLocator.value = "";
+      proposalTags.value = "";
+      setStatus(knowledgeStatus,
+        "ज्ञान प्रस्ताव सुरक्षित हुआ। ID: " + saved.id + " · स्थिति: प्रस्तावित। समीक्षा से पहले यह खोज में सक्रिय नहीं होगा।");
+      if (getKnowledgeGrants().has("knowledge.read")) await refreshKnowledgeRecords();
+    } catch (error) {
+      setStatus(knowledgeStatus,
+        "ज्ञान प्रस्ताव सुरक्षित नहीं हुआ: " + (error && error.message || String(error)), true);
+    } finally {
+      proposalSubmitButton.disabled = disposed;
+    }
+  }
+
+  async function onKnowledgeReview(event) {
+    const button = event.target.closest("button[data-knowledge-review]");
+    if (!button || !knowledgeResults.contains(button)) return;
+    const decision = button.dataset.knowledgeReview;
+    const recordId = button.dataset.knowledgeId;
+    if (!["accepted", "rejected"].includes(decision) || !recordId) return;
+    const label = decision === "accepted" ? "स्वीकृत" : "अस्वीकृत";
+    if (typeof win.confirm !== "function" ||
+        !win.confirm("क्या इस Knowledge Proposal को " + label + " करना है? यह निर्णय Append-only Review Record के रूप में सुरक्षित होगा और बदला नहीं जा सकेगा।")) {
+      setStatus(knowledgeStatus, "Knowledge Review उपयोगकर्ता की पुष्टि के बिना दर्ज नहीं हुआ।", true);
+      return;
+    }
+    button.disabled = true;
+    try {
+      const review = await controller.reviewKnowledgeRecord(
+        recordId, decision, event, "Main Brain UI से उपयोगकर्ता द्वारा स्पष्ट समीक्षा"
+      );
+      setStatus(knowledgeStatus,
+        "Knowledge Review सुरक्षित हुआ: " + review.decision + " · " + review.targetId);
+      await refreshKnowledgeRecords();
+    } catch (error) {
+      setStatus(knowledgeStatus,
+        "Knowledge Review सुरक्षित नहीं हुआ: " + (error && error.message || String(error)), true);
+      button.disabled = false;
     }
   }
 
@@ -1013,7 +1333,19 @@ export async function mount(context) {
   listen(refreshButton, "click", refreshStatus);
   listen(memoryReadButton, "click", event => { void onMemoryPermission(event, "read"); });
   listen(memoryWriteButton, "click", event => { void onMemoryPermission(event, "write"); });
-  listen(knowledgeReadButton, "click", onKnowledgePermission);
+  listen(knowledgeReadButton, "click", event => { void onKnowledgePermission(event, "read"); });
+  listen(knowledgeProposePermissionButton, "click", event => { void onKnowledgePermission(event, "propose"); });
+  listen(knowledgeReviewPermissionButton, "click", event => { void onKnowledgePermission(event, "review"); });
+  listen(knowledgeRefreshButton, "click", () => { void refreshKnowledgeRecords(); });
+  listen(knowledgeSearchButton, "click", () => { void onKnowledgeSearch(); });
+  listen(knowledgeSearchInput, "keydown", event => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void onKnowledgeSearch();
+    }
+  });
+  listen(proposalSubmitButton, "click", onKnowledgeProposal);
+  listen(knowledgeResults, "click", event => { void onKnowledgeReview(event); });
   listen(saveConversationButton, "click", onSaveConversation);
   listen(input, "keydown", event => {
     if (event.key === "Enter" && !event.shiftKey) {
@@ -1040,7 +1372,10 @@ export async function mount(context) {
 
   return Object.freeze({
     async onShow() {
-      if (!disposed) await refreshStatus();
+      if (!disposed) {
+        await refreshStatus();
+        await refreshKnowledgeRecords();
+      }
     },
     async onHide() {
       if (!disposed) setStatus(chatStatus, "दूसरे पेज पर जाने के कारण Main Brain निष्क्रिय दृश्य में है।");
@@ -1051,6 +1386,9 @@ export async function mount(context) {
       listeners.splice(0).forEach(remove => { try { remove(); } catch (_) {} });
       sendButton.disabled = true;
       input.disabled = true;
+      proposalSubmitButton.disabled = true;
+      knowledgeSearchButton.disabled = true;
+      knowledgeRefreshButton.disabled = true;
     },
     getStatus() {
       return Object.freeze({
@@ -1068,10 +1406,11 @@ export function selfTest() {
   const checks = [];
   const check = (id, passed, detail = "") => checks.push({ id, passed: Boolean(passed), ...(detail ? { detail } : {}) });
   try {
-    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.0.0");
+    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.1.0");
     check("deterministic-mode-declared", MAIN_BRAIN_ENGINE_MODE_PART2 === "deterministic-symbolic-local");
     check("greeting-intent", classifyRequest("नमस्कार").intent === "greeting");
     check("help-intent", classifyRequest("आप क्या कर सकते हैं?").intent === "help");
+    check("knowledge-search-intent", classifyRequest("ज्ञानकोश में खोज शिव ध्यान").intent === "knowledge-search");
     check("app-status-intent", classifyRequest("ऐप की स्थिति जाँचिए").intent === "app-status");
     check("tts-navigation-intent", classifyRequest("TTS खोलें").route === "jump-text");
     check("nano-brain-navigation-intent", classifyRequest("नैनो ब्रेन खोलें").route === "nano-brain");
