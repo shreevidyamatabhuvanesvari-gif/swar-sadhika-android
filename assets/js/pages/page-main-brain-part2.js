@@ -12,8 +12,9 @@ import { createBrainIntegrationPart2 } from "../brain/brain-integration-foundati
 import { createBrainCorePart2 } from "../brain/brain-core-part2.js";
 import { createBrainMemoryEnginePart2 } from "../brain/brain-memory-engine-part2.js";
 import { createBrainKnowledgeEnginePart2 } from "../brain/brain-knowledge-engine-part2.js";
+import { createBrainLearningEnginePart2 } from "../brain/brain-learning-engine-part2.js";
 
-export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.1.0";
+export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.2.0";
 export const MAIN_BRAIN_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
 
 const CONTROLLER_KEY = "brain.main-controller.part2";
@@ -400,6 +401,9 @@ function createMainBrainControllerPart2(options = {}) {
   const core = createBrainCorePart2({ integration, host });
   const memory = createBrainMemoryEnginePart2({ core, host });
   const knowledge = createBrainKnowledgeEnginePart2({ core, host });
+  const learning = createBrainLearningEnginePart2({ core, host });
+  let learningCaptureEnabled = false;
+  let learningExperienceSequence = 0;
 
   let state = "new";
   let initializationPromise = null;
@@ -453,6 +457,8 @@ function createMainBrainControllerPart2(options = {}) {
           },
           memory: memory.diagnostics(),
           knowledge: knowledge.diagnostics(),
+          learning: learning.diagnostics(),
+          learningCaptureEnabled,
           neuralModelRuntime: "not-installed",
           externalAiApi: "not-used"
         };
@@ -506,6 +512,7 @@ function createMainBrainControllerPart2(options = {}) {
         await core.initialize();
         await memory.initialize();
         await knowledge.initialize();
+        await learning.initialize();
         registerSkills();
         state = "ready";
         lastError = null;
@@ -537,6 +544,8 @@ function createMainBrainControllerPart2(options = {}) {
       core: coreInfo,
       memory: memory.diagnostics(),
       knowledge: knowledge.diagnostics(),
+      learning: learning.diagnostics(),
+      learningCaptureEnabled,
       lastError
     });
   }
@@ -652,6 +661,66 @@ function createMainBrainControllerPart2(options = {}) {
     return knowledge.review(recordId, decision, approval, note);
   }
 
+  async function setLearningCapture(event, enabled) {
+    if (state !== "ready") throw new Error("Main Brain Foundation अभी Ready नहीं है।");
+    if (typeof enabled !== "boolean") throw new TypeError("Learning Capture स्थिति boolean होनी चाहिए।");
+    if (enabled) {
+      learning.requestPermissions(event, { read: true, write: true });
+      learningCaptureEnabled = true;
+    } else {
+      learningCaptureEnabled = false;
+    }
+    try { options.app.emit("brain:learning-capture-changed", { enabled: learningCaptureEnabled }); } catch (_) {}
+    return getLearningStatus();
+  }
+
+  async function getLearningStatus() {
+    const diagnostics = learning.diagnostics();
+    const grants = core.getGrantedCapabilities();
+    let candidateCount = null, proposedCount = null, acceptedCount = null;
+    if (grants.has("memory.read")) {
+      const result = await learning.listCandidates({ limit: 100 });
+      candidateCount = result.total;
+      proposedCount = result.results.filter(item => item.status === "proposed").length;
+      acceptedCount = result.results.filter(item => item.status === "accepted").length;
+    }
+    return Object.freeze({
+      enabled: learningCaptureEnabled,
+      state: diagnostics.state,
+      candidateCount, proposedCount, acceptedCount,
+      modelRuntime: diagnostics.modelRuntime,
+      automaticModelWeightTraining: diagnostics.automaticModelWeightTraining
+    });
+  }
+
+  function issueLearningApproval(event) {
+    if (!learningCaptureEnabled || state !== "ready") return null;
+    return learning.issueWriteApproval(event);
+  }
+
+  async function saveLearningExperience(text, result, approval) {
+    if (!learningCaptureEnabled || !approval || state !== "ready") return null;
+    const sequence = ++learningExperienceSequence;
+    const intent = safeString(result && result.intent || "unknown", 80);
+    const input = safeString(text, 400);
+    const answer = safeString(result && result.answer || "", 600);
+    const candidate = {
+      kind: "experience",
+      title: "Main Brain अनुभव " + sequence,
+      reason: "उपयोगकर्ता की ON अनुमति के दौरान Main Brain संवाद से प्राप्त स्थानीय अनुभव। यह केवल प्रस्तावित समीक्षा डेटा है; सक्रिय Core, नियम या Neural Model अपने-आप नहीं बदलते।",
+      evidence: [{
+        type: "app-observation",
+        description: "Intent: " + intent + "\nउपयोगकर्ता संदेश: " + input + "\nMain Brain उत्तर: " + answer,
+        sourceRef: "main-brain-turn-" + sequence
+      }],
+      beforeVersion: "1.0.0",
+      afterVersion: "1.0.1",
+      rollbackTarget: "1.0.0",
+      testPlan: ["स्वीकृति से पहले उपयोगिता, शुद्धता और गोपनीयता की मानवीय समीक्षा करें।"]
+    };
+    return learning.proposeCandidate(candidate, approval);
+  }
+
   async function saveConversation(text, event) {
     if (state !== "ready") throw new Error("Main Brain Foundation अभी Ready नहीं है।");
     const approval = memory.issueWriteApproval(event);
@@ -672,6 +741,7 @@ function createMainBrainControllerPart2(options = {}) {
     if (state === "disposed") return false;
     state = "disposing";
     disposePromise = (async () => {
+      try { await learning.dispose(); } catch (_) {}
       try { await knowledge.dispose(); } catch (_) {}
       try { await memory.dispose(); } catch (_) {}
       try { await core.dispose(); } catch (_) {}
@@ -689,6 +759,10 @@ function createMainBrainControllerPart2(options = {}) {
     respond,
     requestMemoryPermission,
     requestKnowledgePermission,
+    setLearningCapture,
+    getLearningStatus,
+    issueLearningApproval,
+    saveLearningExperience,
     listKnowledgeRecords,
     searchKnowledgeRecords,
     proposeKnowledgeRecord,
@@ -794,6 +868,9 @@ export async function mount(context) {
     ".main-brain-quick-actions .btn,.main-brain-permissions .btn{flex:1 1 145px}",
     ".main-brain-plan{margin:8px 0 0;padding-left:22px;color:var(--muted);font-size:.82rem}",
     ".main-brain-evidence{margin-top:7px;color:var(--muted);font-size:.74rem}",
+    ".main-brain-learning-panel{display:grid;gap:9px}",
+    ".main-brain-learning-actions{display:flex;flex-wrap:wrap;gap:8px}",
+    ".main-brain-learning-actions .btn{flex:1 1 160px}",
     ".main-brain-knowledge-list{display:grid;gap:9px;margin-top:10px}",
     ".main-brain-knowledge-item{padding:11px;border:1px solid rgba(207,190,255,.18);border-radius:12px;background:rgba(14,11,28,.32)}",
     ".main-brain-knowledge-item h3{margin:0 0 6px;font-size:1rem}",
@@ -877,6 +954,26 @@ export async function mount(context) {
   permissionPanel.append(permissionStatus, permissionActions,
     createElement(doc, "p", "note",
       "स्मृति और ज्ञान इसी डिवाइस के स्थानीय Storage में रहेंगे। पढ़ना, प्रस्ताव देना और समीक्षा करना अलग-अलग अनुमतियाँ हैं। बातचीत सुरक्षित करने के लिए अलग क्लिक आवश्यक है।"));
+
+  const learningPanel = createElement(doc, "section", "panel main-brain-learning-panel");
+  learningPanel.appendChild(createElement(doc, "h2", "", "नियंत्रित स्वचालित अनुभव-संग्रह"));
+  const learningStatus = createElement(doc, "div", "status warn",
+    "स्वचालित अनुभव-संग्रह OFF है। चालू करने के लिए स्पष्ट अनुमति आवश्यक है।");
+  learningStatus.setAttribute("role", "status");
+  learningStatus.setAttribute("aria-live", "polite");
+  const learningCount = createElement(doc, "p", "subtle",
+    "संचित Learning अनुभव: पढ़ने की अनुमति मिलने पर गिने जाएँगे।");
+  const learningToggleButton = createElement(doc, "button", "btn primary", "स्वचालित अनुभव-संग्रह चालू करें");
+  learningToggleButton.type = "button";
+  const learningRefreshButton = createElement(doc, "button", "btn", "अनुभवों की संख्या पुनः जाँचें");
+  learningRefreshButton.type = "button";
+  const learningActions = createElement(doc, "div", "main-brain-learning-actions");
+  learningActions.append(learningToggleButton, learningRefreshButton);
+  learningPanel.append(
+    learningStatus, learningCount, learningActions,
+    createElement(doc, "p", "note",
+      "ON करने पर इस सत्र के प्रश्न और उत्तर इसी डिवाइस में Learning Candidate के रूप में प्रस्तावित स्थिति में सुरक्षित होंगे। हर संवाद के लिए स्पष्ट User Gesture आवश्यक है। Candidate अपने-आप स्वीकार, लागू या Neural Model में प्रशिक्षित नहीं होगा।")
+  );
 
   const knowledgePanel = createElement(doc, "section", "panel main-brain-knowledge-panel");
   knowledgePanel.appendChild(createElement(doc, "h2", "", "स्थानीय ज्ञान-संग्रह"));
@@ -1011,7 +1108,7 @@ export async function mount(context) {
     "• स्पष्ट हिंदी/अंग्रेज़ी commands की पहचान\n• सुरक्षित अंकगणित और तारीख/समय\n• वास्तविक App/Storage/Brain diagnostics\n• स्वीकृत route पर App नेविगेशन\n• अनुमति मिलने पर निजी Memory और accepted Knowledge की खोज\n\nयह संस्करण स्वयं प्रशिक्षित Neural Model, स्वतः तथ्य-सत्यापन या मनुष्य-जैसा मुक्त-रूप reasoning उपलब्ध होने का दावा नहीं करता।");
   capabilityPanel.appendChild(capabilityText);
 
-  shell.append(overview, appPanel, permissionPanel, knowledgePanel, chatPanel, capabilityPanel);
+  shell.append(overview, appPanel, permissionPanel, learningPanel, knowledgePanel, chatPanel, capabilityPanel);
   root.appendChild(shell);
 
   function addMessage(role, text, options = {}) {
@@ -1057,6 +1154,55 @@ export async function mount(context) {
     }
   }
 
+  let pendingLearningApproval = null;
+
+  async function refreshLearningStatus() {
+    try {
+      const current = await controller.getLearningStatus();
+      learningToggleButton.textContent = current.enabled
+        ? "स्वचालित अनुभव-संग्रह बंद करें"
+        : "स्वचालित अनुभव-संग्रह चालू करें";
+      learningCount.textContent = current.candidateCount === null
+        ? "संचित Learning अनुभव: पढ़ने की अनुमति आवश्यक"
+        : "कुल अनुभव " + current.candidateCount +
+          " · प्रस्तावित " + current.proposedCount +
+          " · स्वीकृत " + current.acceptedCount;
+      setStatus(learningStatus,
+        (current.enabled ? "स्वचालित अनुभव-संग्रह ON" : "स्वचालित अनुभव-संग्रह OFF") +
+        " · Engine: " + current.state + " · Neural Model Training: उपलब्ध नहीं",
+        !current.enabled);
+    } catch (error) {
+      setStatus(learningStatus, "Learning स्थिति उपलब्ध नहीं: " +
+        (error && error.message || String(error)), true);
+    }
+  }
+
+  async function onLearningToggle(event) {
+    if (disposed || busy) {
+      setStatus(learningStatus, "पहले वर्तमान संवाद पूरा होने दें।", true);
+      return;
+    }
+    try {
+      const current = await controller.getLearningStatus();
+      if (current.enabled) {
+        await controller.setLearningCapture(event, false);
+        pendingLearningApproval = null;
+        await refreshLearningStatus();
+        return;
+      }
+      if (typeof win.confirm !== "function" ||
+          !win.confirm("स्वचालित अनुभव-संग्रह चालू करें? इस सत्र के प्रश्न और उत्तर इसी डिवाइस में Learning Candidate के रूप में सुरक्षित होंगे। Candidate प्रस्तावित रहेंगे; कोई Neural Model अपने-आप प्रशिक्षित या बदला नहीं जाएगा।")) {
+        setStatus(learningStatus, "अनुभव-संग्रह आपकी पुष्टि के बिना चालू नहीं किया गया।", true);
+        return;
+      }
+      await controller.setLearningCapture(event, true);
+      await refreshLearningStatus();
+    } catch (error) {
+      setStatus(learningStatus, "Learning अनुमति नहीं मिली: " +
+        (error && error.message || String(error)), true);
+    }
+  }
+
   async function onSubmit(event) {
     event.preventDefault();
     if (busy || disposed) return;
@@ -1068,6 +1214,8 @@ export async function mount(context) {
     }
     input.value = "";
     addMessage("user", text);
+    const learningApproval = pendingLearningApproval;
+    pendingLearningApproval = null;
     setBusy(true);
     try {
       const result = await controller.respond(text);
@@ -1082,6 +1230,18 @@ export async function mount(context) {
         setStatus(chatStatus, "Degraded mode: Foundation उपलब्ध नहीं; सीमित स्थानीय नियम सक्रिय हैं।", true);
       } else {
         setStatus(chatStatus, "उत्तर स्थानीय Symbolic Engine से तैयार हुआ।");
+      }
+      if (learningApproval) {
+        try {
+          const saved = await controller.saveLearningExperience(text, result, learningApproval);
+          if (saved) {
+            setStatus(learningStatus, "Learning अनुभव प्रस्तावित स्थिति में सुरक्षित हुआ: " + saved.id);
+            await refreshLearningStatus();
+          }
+        } catch (learningError) {
+          setStatus(learningStatus, "उत्तर तैयार हुआ, पर Learning अनुभव सुरक्षित नहीं हुआ: " +
+            (learningError && learningError.message || String(learningError)), true);
+        }
       }
     } catch (error) {
       addMessage("brain",
@@ -1328,6 +1488,11 @@ export async function mount(context) {
   };
 
   listen(form, "submit", onSubmit);
+  listen(sendButton, "click", event => {
+    if (event.isTrusted) pendingLearningApproval = controller.issueLearningApproval(event);
+  });
+  listen(learningToggleButton, "click", onLearningToggle);
+  listen(learningRefreshButton, "click", refreshLearningStatus);
   listen(clearButton, "click", onClearConversation);
   listen(appActions, "click", onRouteClick);
   listen(refreshButton, "click", refreshStatus);
@@ -1350,6 +1515,7 @@ export async function mount(context) {
   listen(input, "keydown", event => {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
+      pendingLearningApproval = controller.issueLearningApproval(event);
       if (typeof form.requestSubmit === "function") form.requestSubmit();
       else sendButton.click();
     }
@@ -1369,12 +1535,14 @@ export async function mount(context) {
     setStatus(chatStatus, "कुछ App/Memory/Knowledge कार्य Foundation के बिना उपलब्ध नहीं होंगे।", true);
   }
   await refreshStatus();
+  await refreshLearningStatus();
 
   return Object.freeze({
     async onShow() {
       if (!disposed) {
         await refreshStatus();
         await refreshKnowledgeRecords();
+        await refreshLearningStatus();
       }
     },
     async onHide() {
@@ -1387,6 +1555,8 @@ export async function mount(context) {
       sendButton.disabled = true;
       input.disabled = true;
       proposalSubmitButton.disabled = true;
+      learningToggleButton.disabled = true;
+      learningRefreshButton.disabled = true;
       knowledgeSearchButton.disabled = true;
       knowledgeRefreshButton.disabled = true;
     },
@@ -1406,7 +1576,8 @@ export function selfTest() {
   const checks = [];
   const check = (id, passed, detail = "") => checks.push({ id, passed: Boolean(passed), ...(detail ? { detail } : {}) });
   try {
-    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.1.0");
+    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.2.0");
+    check("learning-engine-imported", typeof createBrainLearningEnginePart2 === "function");
     check("deterministic-mode-declared", MAIN_BRAIN_ENGINE_MODE_PART2 === "deterministic-symbolic-local");
     check("greeting-intent", classifyRequest("नमस्कार").intent === "greeting");
     check("help-intent", classifyRequest("आप क्या कर सकते हैं?").intent === "help");
