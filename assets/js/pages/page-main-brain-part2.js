@@ -13,8 +13,9 @@ import { createBrainCorePart2 } from "../brain/brain-core-part2.js";
 import { createBrainMemoryEnginePart2 } from "../brain/brain-memory-engine-part2.js";
 import { createBrainKnowledgeEnginePart2 } from "../brain/brain-knowledge-engine-part2.js";
 import { createBrainLearningEnginePart2 } from "../brain/brain-learning-engine-part2.js";
+import { createBrainReasoningEnginePart2 } from "../brain/brain-reasoning-engine-part2.js";
 
-export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.2.0";
+export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.3.0";
 export const MAIN_BRAIN_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
 
 const CONTROLLER_KEY = "brain.main-controller.part2";
@@ -402,6 +403,7 @@ function createMainBrainControllerPart2(options = {}) {
   const memory = createBrainMemoryEnginePart2({ core, host });
   const knowledge = createBrainKnowledgeEnginePart2({ core, host });
   const learning = createBrainLearningEnginePart2({ core, host });
+  const reasoning = createBrainReasoningEnginePart2({ core, host });
   let learningCaptureEnabled = false;
   let learningExperienceSequence = 0;
 
@@ -459,6 +461,7 @@ function createMainBrainControllerPart2(options = {}) {
           knowledge: knowledge.diagnostics(),
           learning: learning.diagnostics(),
           learningCaptureEnabled,
+          reasoning: reasoning.diagnostics(),
           neuralModelRuntime: "not-installed",
           externalAiApi: "not-used"
         };
@@ -513,6 +516,7 @@ function createMainBrainControllerPart2(options = {}) {
         await memory.initialize();
         await knowledge.initialize();
         await learning.initialize();
+        reasoning.initialize();
         registerSkills();
         state = "ready";
         lastError = null;
@@ -546,11 +550,12 @@ function createMainBrainControllerPart2(options = {}) {
       knowledge: knowledge.diagnostics(),
       learning: learning.diagnostics(),
       learningCaptureEnabled,
+      reasoning: reasoning.diagnostics(),
       lastError
     });
   }
 
-  async function respond(rawText) {
+  async function respond(rawText, contextMessages = []) {
     const text = safeString(rawText);
     if (!text) return makeResult("empty", "कृपया अपना प्रश्न लिखें।", [], 1);
     const classification = classifyRequest(text);
@@ -561,67 +566,109 @@ function createMainBrainControllerPart2(options = {}) {
         fallback.evidence, fallback.confidence, { degraded: true });
     }
 
-    if (classification.intent === "navigate") {
-      const result = await core.runTask("main-brain.app-navigation", { route: classification.route });
-      return makeResult("navigate",
-        "Main App ने " + result.output.label + " पेज खोलने का अनुरोध स्वीकार किया।",
-        ["App Page Loader route: " + result.output.route], 1, { action: result.output });
-    }
+    const safeContext = Array.isArray(contextMessages)
+      ? contextMessages.slice(-10).filter(item =>
+          item && (item.role === "user" || item.role === "assistant") &&
+          typeof item.content === "string"
+        ).map(item => ({
+          role: item.role,
+          content: safeString(item.content, 2000)
+        }))
+      : [];
+    const reasoningResult = await reasoning.run({
+      text,
+      context: { messages: safeContext }
+    });
+    const decision = reasoningResult.decision || {};
+    const reasoningEvidence = (reasoningResult.evidence || []).map(item =>
+      (item.ruleId ? item.ruleId + ": " : "") + (item.statement || "")
+    ).filter(Boolean);
+    const reasoningDetails = {
+      reasoning: reasoningResult,
+      facts: reasoningResult.facts || [],
+      assumptions: reasoningResult.assumptions || [],
+      validation: decision.validation || null
+    };
 
-    if (classification.intent === "app-status") {
-      const result = await core.runTask("main-brain.app-status", {});
-      const data = result.output;
-      return makeResult("app-status", formatFoundationStatus(data.foundation) +
-        "\nCore: " + data.core.state + " · Modules: " + data.core.moduleCount +
-        " · Active Tasks: " + data.core.activeTaskCount +
-        "\nMemory: " + data.memory.state + " · Knowledge: " + data.knowledge.state +
-        "\nNeural Model Runtime: अनुपलब्ध · External AI API: उपयोग नहीं हुआ",
-        ["Main App Foundation Diagnostics", "Central Brain Core Diagnostics",
-          "Local Memory/Knowledge Diagnostics"], 1, { diagnostics: data });
-    }
-
-    if (classification.intent === "memory-search") {
-      const query = text.replace(/(?:मेरी\s+)?(?:स्मृति|याद|याददाश्त|memory|remembered)/giu, " ").trim();
+    if (decision.kind === "dispatch") {
+      const allowedSkills = new Set([
+        "main-brain.app-status",
+        "main-brain.app-navigation",
+        "main-brain.memory-search",
+        "main-brain.knowledge-search"
+      ]);
+      const skill = decision.requiredSkill;
+      const skillInput = decision.skillInput || {};
+      if (!allowedSkills.has(skill)) {
+        throw new Error("Reasoning Engine ने अनधिकृत Core Skill प्रस्तावित की।");
+      }
       try {
-        const result = await core.runTask("main-brain.memory-search", {
-          query: query || "बातचीत",
-          limit: 5
-        });
-        return makeResult("memory-search", formatSearchResults(result.output, "स्थानीय स्मृति"),
-          ["Capability-gated IndexedDB Memory"], 0.9, { records: extractSearchRecords(result.output).length });
+        const task = await core.runTask(skill, skillInput);
+        if (skill === "main-brain.app-navigation") {
+          return makeResult("navigate",
+            "Main App ने " + task.output.label + " पेज खोलने का अनुरोध स्वीकार किया।",
+            reasoningEvidence.concat(["App Page Loader route: " + task.output.route]),
+            reasoningResult.confidence,
+            { ...reasoningDetails, action: task.output });
+        }
+        if (skill === "main-brain.app-status") {
+          const data = task.output;
+          return makeResult("app-status", formatFoundationStatus(data.foundation) +
+            "\nCore: " + data.core.state + " · Modules: " + data.core.moduleCount +
+            " · Active Tasks: " + data.core.activeTaskCount +
+            "\nMemory: " + data.memory.state + " · Knowledge: " + data.knowledge.state +
+            "\nReasoning Engine: " + (data.reasoning && data.reasoning.state || "unknown") +
+            " · Neural Model Runtime: अनुपलब्ध · External AI API: उपयोग नहीं हुआ",
+            reasoningEvidence.concat([
+              "Main App Foundation Diagnostics",
+              "Central Brain Core Diagnostics",
+              "Local Memory/Knowledge Diagnostics"
+            ]),
+            reasoningResult.confidence,
+            { ...reasoningDetails, diagnostics: data });
+        }
+        if (skill === "main-brain.memory-search") {
+          return makeResult("memory-search",
+            formatSearchResults(task.output, "स्थानीय स्मृति"),
+            reasoningEvidence.concat(["Capability-gated IndexedDB Memory"]),
+            reasoningResult.confidence,
+            { ...reasoningDetails, records: extractSearchRecords(task.output).length });
+        }
+        if (skill === "main-brain.knowledge-search") {
+          return makeResult("knowledge-search",
+            formatSearchResults(task.output, "स्वीकृत स्थानीय Knowledge"),
+            reasoningEvidence.concat(["Accepted-only local Knowledge search"]),
+            reasoningResult.confidence,
+            { ...reasoningDetails, records: extractSearchRecords(task.output).length });
+        }
       } catch (error) {
-        if (error && (error.code === "CAPABILITY_REQUIRED" || error.code === "MEMORY_ENGINE_NOT_READY")) {
+        if (skill === "main-brain.memory-search" &&
+            error && (error.code === "CAPABILITY_REQUIRED" || error.code === "MEMORY_ENGINE_NOT_READY")) {
           return makeResult("memory-search",
             "स्थानीय स्मृति पढ़ने की अनुमति अभी उपलब्ध नहीं है। नीचे “स्मृति पढ़ने की अनुमति” बटन दबाकर अनुमति दें, फिर प्रश्न दोहराएँ।",
-            ["Memory Permission default-deny है"], 1);
+            reasoningEvidence.concat(["Memory Permission default-deny है"]),
+            1, reasoningDetails);
         }
-        throw error;
-      }
-    }
-
-    if (classification.intent === "knowledge-search") {
-      const query = text.replace(/(?:स्थानीय\s+ज्ञान|ज्ञानकोश|verified\s+knowledge|knowledge\s+search|संग्रह\s+में\s+खोज|ज्ञान\s+में\s+खोज)/giu, " ").trim();
-      try {
-        const result = await core.runTask("main-brain.knowledge-search", {
-          query: query || text,
-          limit: 5
-        });
-        return makeResult("knowledge-search", formatSearchResults(result.output, "स्वीकृत स्थानीय Knowledge"),
-          ["Accepted-only local Knowledge search", "स्रोत-सूचना रिकॉर्ड में सुरक्षित रहती है"], 0.85,
-          { records: extractSearchRecords(result.output).length });
-      } catch (error) {
-        if (error && (error.code === "CAPABILITY_REQUIRED" ||
-            (error.details && Array.isArray(error.details.missingCapabilities)))) {
+        if (skill === "main-brain.knowledge-search" &&
+            error && (error.code === "CAPABILITY_REQUIRED" ||
+              (error.details && Array.isArray(error.details.missingCapabilities)))) {
           return makeResult("knowledge-search",
             "स्वीकृत स्थानीय ज्ञान खोजने के लिए नीचे “स्थानीय ज्ञान पढ़ने की अनुमति” बटन दबाएँ। अनुमति मिलने पर यही प्रश्न फिर भेजें।",
-            ["Knowledge Permission default-deny है"], 1);
+            reasoningEvidence.concat(["Knowledge Permission default-deny है"]),
+            1, reasoningDetails);
         }
         throw error;
       }
+      throw new Error("Reasoning Dispatch बिना समर्थित Skill परिणाम के समाप्त हुआ।");
     }
 
-    const result = await core.runTask("main-brain.symbolic-reasoner", { text });
-    return result.output;
+    return makeResult(
+      reasoningResult.intent,
+      reasoningResult.answer,
+      reasoningEvidence,
+      reasoningResult.confidence,
+      reasoningDetails
+    );
   }
 
   async function requestMemoryPermission(event, mode) {
@@ -741,6 +788,7 @@ function createMainBrainControllerPart2(options = {}) {
     if (state === "disposed") return false;
     state = "disposing";
     disposePromise = (async () => {
+      try { await reasoning.dispose(); } catch (_) {}
       try { await learning.dispose(); } catch (_) {}
       try { await knowledge.dispose(); } catch (_) {}
       try { await memory.dispose(); } catch (_) {}
@@ -1144,6 +1192,7 @@ export async function mount(context) {
       setStatus(status,
         "Controller: " + current.state +
         " · Core: " + (current.core && current.core.state || "unknown") +
+        " · Reasoning: " + (current.reasoning && current.reasoning.state || "unknown") +
         " · Storage: " + (storage.backend || "unavailable") +
         " · Memory: " + (current.memory && current.memory.state || "unknown") +
         " · Knowledge: " + (current.knowledge && current.knowledge.state || "unknown") +
@@ -1218,7 +1267,11 @@ export async function mount(context) {
     pendingLearningApproval = null;
     setBusy(true);
     try {
-      const result = await controller.respond(text);
+      const reasoningContext = conversation.slice(0, -1).slice(-10).map(item => ({
+        role: item.role === "user" ? "user" : "assistant",
+        content: safeString(item.content, 2000)
+      }));
+      const result = await controller.respond(text, reasoningContext);
       addMessage("brain", result.answer, {
         warning: result.degraded === true || result.confidence < 0.5,
         evidence: result.evidence,
@@ -1526,7 +1579,7 @@ export async function mount(context) {
     setStatus(status,
       "Main Brain तैयार: " + result.state +
       " · Model-free Symbolic Reasoning सक्रिय · Neural Model अनुपलब्ध, पर समर्थित स्थानीय कार्य इसके बिना चलते हैं।");
-    setStatus(chatStatus, "स्थानीय इंजन तैयार है। प्रश्न भेजें।");
+    setStatus(chatStatus, "स्थानीय Contextual Reasoning Engine तैयार है। प्रश्न या स्पष्ट Follow-up भेजें।");
   } catch (error) {
     setStatus(status,
       "Foundation Degraded: " + (error && error.message || String(error)) +
@@ -1576,8 +1629,9 @@ export function selfTest() {
   const checks = [];
   const check = (id, passed, detail = "") => checks.push({ id, passed: Boolean(passed), ...(detail ? { detail } : {}) });
   try {
-    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.2.0");
+    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.3.0");
     check("learning-engine-imported", typeof createBrainLearningEnginePart2 === "function");
+    check("contextual-reasoning-engine-imported", typeof createBrainReasoningEnginePart2 === "function");
     check("deterministic-mode-declared", MAIN_BRAIN_ENGINE_MODE_PART2 === "deterministic-symbolic-local");
     check("greeting-intent", classifyRequest("नमस्कार").intent === "greeting");
     check("help-intent", classifyRequest("आप क्या कर सकते हैं?").intent === "help");
