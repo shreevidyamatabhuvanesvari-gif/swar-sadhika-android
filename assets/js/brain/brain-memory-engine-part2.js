@@ -8,7 +8,7 @@
 
 import { assertSafeBrainIdPart2, cloneSafeJsonPart2 } from "./brain-security-part2.js";
 
-export const BRAIN_MEMORY_VERSION_PART2 = "1.1.0";
+export const BRAIN_MEMORY_VERSION_PART2 = "1.2.0";
 
 const MEMORY_RECORD_SCHEMA = "swar-sadhika.memory-record";
 const READER_MODULE_ID = "memory.reader";
@@ -318,8 +318,28 @@ export function createBrainMemoryEnginePart2(options = {}) {
   async function run(moduleId, operation, input = {}) {
     assertReady();
     const taskId = makeId("memory-task", host, ++sequence);
-    const promise = core.runTask(moduleId, { operation, ...input }, { id: taskId });
-    activeTasks.set(taskId, promise);
+
+    // Core publishes brain:task-started synchronously from runTask(). Track a
+    // completion handle first so a re-entrant listener can cancel/dispose this
+    // task before runTask() returns its Promise to this engine.
+    let resolveTrackedCompletion;
+    const trackedCompletion = new Promise(resolve => {
+      resolveTrackedCompletion = resolve;
+    });
+    activeTasks.set(taskId, trackedCompletion);
+
+    let promise;
+    try {
+      promise = core.runTask(moduleId, { operation, ...input }, { id: taskId });
+    } catch (error) {
+      activeTasks.delete(taskId);
+      resolveTrackedCompletion();
+      throw error;
+    }
+
+    // The tracking handle always resolves (including task failure), avoiding
+    // an unhandled rejection while still allowing cleanup to await completion.
+    resolveTrackedCompletion(Promise.resolve(promise).then(() => undefined, () => undefined));
     try {
       const result = await promise;
       return result.output;
@@ -535,13 +555,23 @@ export function createBrainMemoryEnginePart2(options = {}) {
     if (state === "ready") return diagnostics();
     if (initializePromise) return initializePromise;
     state = "initializing";
-    initializePromise = (async () => {
+
+    // Defer registration to a microtask after publishing initializePromise.
+    // A synchronous brain:module-registered listener may call dispose(); the
+    // disposer must be able to observe and await this in-flight initialization.
+    const task = Promise.resolve().then(async () => {
       try {
+        if (state === "disposing" || state === "disposed") {
+          fail("Memory Engine बंद होने के दौरान Initialize रोका गया।", "MEMORY_ENGINE_DISPOSED");
+        }
         const coreStatus = core.getStatus();
         if (!coreStatus || coreStatus.state !== "ready") {
           fail("पहले Central Brain Core Initialize होना आवश्यक है।", "CORE_NOT_READY");
         }
         registerModules();
+        if (state === "disposing" || state === "disposed") {
+          fail("Memory Engine बंद होने के दौरान Module Registration रोका गया।", "MEMORY_ENGINE_DISPOSED");
+        }
         state = "ready";
         return diagnostics();
       } catch (error) {
@@ -557,14 +587,15 @@ export function createBrainMemoryEnginePart2(options = {}) {
           try { core.unregisterModule(READER_MODULE_ID); } catch (_) {}
           readerRegistered = false;
         }
-        state = "failed";
+        if (state !== "disposing" && state !== "disposed") state = "failed";
         initializePromise = null;
         if (error instanceof BrainMemoryErrorPart2) throw error;
         throw new BrainMemoryErrorPart2("Memory Engine Registration विफल हुआ।",
           "MEMORY_ENGINE_INIT_FAILED", null, error);
       }
-    })();
-    return initializePromise;
+    });
+    initializePromise = task;
+    return task;
   }
 
   function requestPermissions(event, options = {}) {
@@ -646,7 +677,9 @@ export function createBrainMemoryEnginePart2(options = {}) {
     for (const [taskId] of pending) {
       try { core.cancelTask(taskId, reason); } catch (_) {}
     }
-    if (pending.length) await Promise.allSettled(pending.map(([, promise]) => promise));
+    if (pending.length) {
+      await Promise.allSettled(pending.map(([, completion]) => completion));
+    }
     return pending.length;
   }
 
@@ -680,27 +713,42 @@ export function createBrainMemoryEnginePart2(options = {}) {
     state = "disposing";
     disposePromise = (async () => {
       approvals.clear();
-      const pending = [...activeTasks.entries()];
-      for (const [taskId] of pending) {
-        try { core.cancelTask(taskId, "memory-engine-disposed"); } catch (_) {}
+      try {
+        // If disposal is requested by a synchronous module-registration
+        // listener, finish (or roll back) the published initialization first.
+        if (initializePromise) {
+          try { await initializePromise; } catch (_) {}
+        }
+
+        const pending = [...activeTasks.entries()];
+        for (const [taskId] of pending) {
+          try { core.cancelTask(taskId, "memory-engine-disposed"); } catch (_) {}
+        }
+        if (pending.length) {
+          await Promise.allSettled(pending.map(([, completion]) => completion));
+        }
+
+        // The Core may already be disposing and may have cleared its registry.
+        // Cleanup is therefore best-effort, but this Engine must always reach
+        // its own terminal state and release approvals/task tracking.
+        if (maintainerRegistered) {
+          try { core.unregisterModule(MAINTAINER_MODULE_ID); } catch (_) {}
+          maintainerRegistered = false;
+        }
+        if (writerRegistered) {
+          try { core.unregisterModule(WRITER_MODULE_ID); } catch (_) {}
+          writerRegistered = false;
+        }
+        if (readerRegistered) {
+          try { core.unregisterModule(READER_MODULE_ID); } catch (_) {}
+          readerRegistered = false;
+        }
+        return true;
+      } finally {
+        approvals.clear();
+        activeTasks.clear();
+        state = "disposed";
       }
-      if (pending.length) {
-        await Promise.allSettled(pending.map(([, promise]) => promise));
-      }
-      if (maintainerRegistered) {
-        core.unregisterModule(MAINTAINER_MODULE_ID);
-        maintainerRegistered = false;
-      }
-      if (writerRegistered) {
-        core.unregisterModule(WRITER_MODULE_ID);
-        writerRegistered = false;
-      }
-      if (readerRegistered) {
-        core.unregisterModule(READER_MODULE_ID);
-        readerRegistered = false;
-      }
-      state = "disposed";
-      return true;
     })();
     return disposePromise;
   }
@@ -736,6 +784,9 @@ function createMemoryEngineTestCore(options = {}) {
     registerModule(descriptor) {
       if (modules.has(descriptor.id)) fail("duplicate test module", "DUPLICATE_MODULE");
       modules.set(descriptor.id, descriptor);
+      if (typeof hooks.afterRegisterModule === "function") {
+        hooks.afterRegisterModule(descriptor);
+      }
       return { id: descriptor.id };
     },
     unregisterModule(id) { return modules.delete(id); },
@@ -769,6 +820,18 @@ function createMemoryEngineTestCore(options = {}) {
       const controller = new AbortController();
       controllers.set(taskOptions.id, controller);
       try {
+        if (typeof hooks.onTaskStarted === "function") {
+          hooks.onTaskStarted({
+            taskId: taskOptions.id,
+            moduleId,
+            input: freezeSafe(input),
+            controller
+          });
+        }
+        // Match Core's tracked asynchronous executor boundary: task-started
+        // listeners may cancel before the module code receives control.
+        await Promise.resolve();
+        if (controller.signal.aborted) fail("test task cancelled", "TASK_ABORTED");
         const result = await module.execute({
           taskId: taskOptions.id,
           module,
@@ -823,6 +886,32 @@ export async function selfTest() {
       await early.initialize();
     } catch (error) { prematureRejected = error.code === "CORE_NOT_READY"; }
     check("requires-central-core-ready-before-registration", prematureRejected);
+
+    let registrationEngine = null;
+    let registrationDisposePromise = null;
+    let registrationDisposeTriggered = false;
+    const registrationCore = createMemoryEngineTestCore({
+      hooks: {
+        afterRegisterModule() {
+          if (!registrationDisposeTriggered) {
+            registrationDisposeTriggered = true;
+            registrationDisposePromise = registrationEngine.dispose();
+          }
+        }
+      }
+    });
+    registrationEngine = createBrainMemoryEnginePart2({ core: registrationCore, host });
+    const registrationOutcome = await registrationEngine.initialize().then(
+      () => "ready",
+      error => error && error.code || "failed"
+    );
+    if (registrationDisposePromise) await registrationDisposePromise;
+    check("dispose-during-registration-does-not-resurrect-engine",
+      registrationDisposeTriggered &&
+      registrationOutcome === "MEMORY_ENGINE_DISPOSED" &&
+      registrationEngine.diagnostics().state === "disposed" &&
+      registrationCore.modules.size === 0);
+    await registrationEngine.dispose();
 
     await engine.initialize();
     check("registers-reader-and-writer-through-core",
@@ -969,7 +1058,39 @@ export async function selfTest() {
     catch (error) { invalidQueryRejected = error.code === "INVALID_SEARCH_QUERY"; }
     check("invalid-search-query-rejected", invalidQueryRejected);
 
-    let concurrentEngineA = null;
+    let taskStartDisposeEngine = null;
+    let taskStartDisposePromise = null;
+    let taskStartDisposeTriggered = false;
+    const taskStartDisposeCore = createMemoryEngineTestCore({
+      hooks: {
+        onTaskStarted(detail) {
+          if (detail.moduleId === READER_MODULE_ID && !taskStartDisposeTriggered) {
+            taskStartDisposeTriggered = true;
+            taskStartDisposePromise = taskStartDisposeEngine.dispose();
+          }
+        }
+      }
+    });
+    taskStartDisposeEngine = createBrainMemoryEnginePart2({ core: taskStartDisposeCore, host });
+    await taskStartDisposeEngine.initialize();
+    taskStartDisposeEngine.requestPermissions(
+      new MemoryTestEventPart2("click"),
+      { read: true, write: false }
+    );
+    const taskStartDisposeOutcome = await taskStartDisposeEngine.list().then(
+      () => "completed",
+      error => error && error.code || "failed"
+    );
+    if (taskStartDisposePromise) await taskStartDisposePromise;
+    check("dispose-during-task-start-cancels-before-memory-execution",
+      taskStartDisposeTriggered &&
+      taskStartDisposeOutcome === "TASK_ABORTED" &&
+      taskStartDisposeEngine.diagnostics().state === "disposed" &&
+      taskStartDisposeCore.modules.size === 0 &&
+      taskStartDisposeCore.records.size === 0);
+    await taskStartDisposeEngine.dispose();
+
+    let cancellationEngine = null;
     let concurrentEngineB = null;
     try {
       const sharedRecords = new Map();
