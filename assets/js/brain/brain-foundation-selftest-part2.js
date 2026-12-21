@@ -1,6 +1,6 @@
 /* Swar-Sadhika Nano Brain — Foundation Regression Suite Part 2.
  * Aggregates the real self-tests exported by Security, Storage, Integration,
- * Central Core, Memory Engine, Learning Engine and Brain Page modules.
+ * Central Core, Memory, Learning, Task Planner and Brain Page modules.
  *
  * This file does not replace those tests, mock their results, or claim
  * Android-device / Strict-Offline certification. A suite fails if its
@@ -14,10 +14,11 @@ import { selfTest as runIntegrationSelfTest } from "./brain-integration-foundati
 import { selfTest as runBrainCoreSelfTest } from "./brain-core-part2.js";
 import { selfTest as runBrainMemorySelfTest } from "./brain-memory-engine-part2.js";
 import { selfTest as runBrainLearningSelfTest } from "./brain-learning-engine-part2.js";
+import { selfTest as runBrainTaskPlannerSelfTest } from "./brain-task-planner-part2.js";
 import { selfTest as runNanoBrainPageSelfTest } from "../pages/page-nano-brain-part2.js";
 import { selfTest as runMainBrainPageSelfTest } from "../pages/page-main-brain-part2.js";
 
-export const BRAIN_FOUNDATION_SELFTEST_VERSION_PART2 = "1.3.0";
+export const BRAIN_FOUNDATION_SELFTEST_VERSION_PART2 = "1.4.0";
 
 const SUITES = Object.freeze([
   Object.freeze({
@@ -49,6 +50,11 @@ const SUITES = Object.freeze([
     id: "brain-learning",
     name: "Central Brain Controlled Learning Engine",
     run: runBrainLearningSelfTest
+  }),
+  Object.freeze({
+    id: "brain-task-planner",
+    name: "Central Brain Deterministic Task Planner",
+    run: runBrainTaskPlannerSelfTest
   }),
   Object.freeze({
     id: "nano-brain-page",
