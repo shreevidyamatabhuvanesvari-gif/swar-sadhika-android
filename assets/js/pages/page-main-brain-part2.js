@@ -16,7 +16,7 @@ import { BRAIN_REASONING_ENGINE_ID_PART2, createBrainReasoningEnginePart2 } from
 import { createBrainTaskPlannerPart2 } from "../brain/brain-task-planner-part2.js";
 import { createBrainLearningEnginePart2 } from "../brain/brain-learning-engine-part2.js";
 
-export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.2.0";
+export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.3.0";
 export const MAIN_BRAIN_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
 
 const CONTROLLER_KEY = "brain.main-controller.part2";
@@ -807,6 +807,26 @@ function createMainBrainControllerPart2(options = {}) {
     return learning.requestPermissions(event, permissions);
   }
 
+  async function enableAutomaticLearning(event) {
+    if (state !== "ready") throw new Error("Main Brain Foundation अभी Ready नहीं है।");
+    return learning.enableAutomaticLearning(event);
+  }
+
+  async function disableAutomaticLearning() {
+    if (state !== "ready") throw new Error("Main Brain Foundation अभी Ready नहीं है।");
+    return learning.disableAutomaticLearning();
+  }
+
+  async function flushAutomaticLearning() {
+    if (state !== "ready") throw new Error("Main Brain Foundation अभी Ready नहीं है।");
+    return learning.flushAutomaticLearning();
+  }
+
+  async function listAutomaticObservations(options = {}) {
+    if (state !== "ready") throw new Error("Main Brain Foundation अभी Ready नहीं है।");
+    return learning.listAutomaticObservations(options);
+  }
+
   async function listLearningCandidates(options = {}) {
     if (state !== "ready") throw new Error("Main Brain Foundation अभी Ready नहीं है।");
     return learning.listCandidates(options);
@@ -871,6 +891,10 @@ function createMainBrainControllerPart2(options = {}) {
     requestKnowledgePermission,
     saveConversation,
     requestLearningPermission,
+    enableAutomaticLearning,
+    disableAutomaticLearning,
+    flushAutomaticLearning,
+    listAutomaticObservations,
     listLearningCandidates,
     searchLearningCandidates,
     proposeLearningCandidate,
@@ -981,6 +1005,8 @@ export async function mount(context) {
     ".main-brain-form{display:grid;gap:9px}",
     ".main-brain-input{width:100%;min-height:94px;padding:13px;resize:vertical;line-height:1.7}",
     ".main-brain-quick-actions,.main-brain-permissions{display:flex;flex-wrap:wrap;gap:8px}",
+    ".main-brain-learning-panel .note{line-height:1.6}",
+    ".main-brain-learning-panel .status{overflow-wrap:anywhere}",
     ".main-brain-quick-actions .btn,.main-brain-permissions .btn{flex:1 1 145px}",
     ".main-brain-plan{margin:8px 0 0;padding-left:22px;color:var(--muted);font-size:.82rem}",
     ".main-brain-evidence{margin-top:7px;color:var(--muted);font-size:.74rem}",
@@ -1059,6 +1085,28 @@ export async function mount(context) {
     createElement(doc, "p", "note",
       "स्मृति, ज्ञान और Learning Candidate इसी डिवाइस के स्थानीय Storage में रहेंगे। कोई अनुमति अपने-आप सक्रिय नहीं होती। Learning प्रस्तावों की समीक्षा और लेखन के लिए अलग स्पष्ट User Approval आवश्यक है; इससे Neural Weights अपने-आप प्रशिक्षित या सक्रिय नहीं होते।"));
 
+  const automaticLearningPanel = createElement(doc, "section", "panel main-brain-learning-panel");
+  automaticLearningPanel.appendChild(createElement(doc, "h2", "", "स्वचालित अनुभव-आधारित सीखना"));
+  const automaticLearningStatus = createElement(doc, "div", "status",
+    "स्वचालित Learning बंद है। आपकी स्पष्ट अनुमति के बाद ही अनुभव-संग्रह शुरू होगा।");
+  automaticLearningStatus.setAttribute("role", "status");
+  automaticLearningStatus.setAttribute("aria-live", "polite");
+  const automaticLearningCount = createElement(doc, "p", "subtle",
+    "संचित अनुभव: पढ़ने की अनुमति आवश्यक");
+  automaticLearningCount.setAttribute("aria-live", "polite");
+  const automaticLearningActions = createElement(doc, "div", "main-brain-permissions");
+  const automaticLearningToggle = createElement(doc, "button", "btn primary",
+    "स्वचालित सीखना चालू करें");
+  automaticLearningToggle.type = "button";
+  automaticLearningActions.appendChild(automaticLearningToggle);
+  automaticLearningPanel.append(
+    automaticLearningStatus,
+    automaticLearningCount,
+    automaticLearningActions,
+    createElement(doc, "p", "note",
+      "सक्रिय होने पर Main App के स्थानीय Core Task के केवल परिणाम, Module ID और अवधि सुरक्षित होंगे। बातचीत का पाठ/व्यक्तिगत संदेश संग्रहित नहीं होगा। यह अनुभव-संग्रह है; सक्रिय नियम, स्रोत-कोड या Neural Model Weights स्वतः नहीं बदलेंगे।")
+  );
+
   const chatPanel = createElement(doc, "section", "panel");
   chatPanel.appendChild(createElement(doc, "h2", "", "मुख्य दिमाग से संवाद"));
   const chatStatus = createElement(doc, "div", "status",
@@ -1095,7 +1143,7 @@ export async function mount(context) {
     "• स्थानीय Contextual Symbolic Reasoning और सत्यापित गणना\n• Central Task Planner द्वारा सीमित Dependency DAG योजना; Planner स्वयं कार्य Execute नहीं करता\n• वास्तविक App/Storage/Brain diagnostics और allowlisted App नेविगेशन\n• अनुमति मिलने पर निजी Memory तथा स्वीकृत Knowledge खोज\n• User Approval से Learning Candidate प्रस्ताव और Append-only समीक्षा\n\nयह Neural LLM, स्वतः तथ्य-सत्यापन, स्वचालित Core परिवर्तन या Neural Weight Training नहीं है।");
   capabilityPanel.appendChild(capabilityText);
 
-  shell.append(overview, appPanel, permissionPanel, chatPanel, capabilityPanel);
+  shell.append(overview, appPanel, permissionPanel, automaticLearningPanel, chatPanel, capabilityPanel);
   root.appendChild(shell);
 
   function addMessage(role, text, options = {}) {
@@ -1146,6 +1194,34 @@ export async function mount(context) {
         tileValues.get("नियंत्रित सीखना").textContent =
           (current.learning && current.learning.state || "unknown") +
           " · " + (current.learning && current.learning.reviewModel || "अनुमति आधारित");
+      }
+
+      const learningDiagnostics = current.learning || {};
+      const automaticEnabled = learningDiagnostics.automaticExperienceLearning === "active";
+      automaticLearningToggle.textContent = automaticEnabled
+        ? "स्वचालित सीखना बंद करें"
+        : "स्वचालित सीखना चालू करें";
+      automaticLearningToggle.disabled = disposed || current.state !== "ready";
+      setStatus(automaticLearningStatus,
+        "स्वचालित अनुभव-संग्रह: " + (automaticEnabled ? "सक्रिय" : "बंद") +
+        " · सक्रिय नियम/Weights में बदलाव के लिए अलग समीक्षा आवश्यक",
+        false);
+
+      try {
+        const granted = controller.core.getGrantedCapabilities();
+        if (granted.has("memory.read")) {
+          const observations = await controller.listAutomaticObservations({ limit: 1 });
+          automaticLearningCount.textContent = "संचित अनुभव: " + observations.total +
+            " / " + (learningDiagnostics.automaticObservationLimit || 200);
+        } else {
+          automaticLearningCount.textContent = "संचित अनुभव: गिनती देखने के लिए स्थानीय Memory Read अनुमति आवश्यक";
+        }
+      } catch (learningError) {
+        automaticLearningCount.textContent = "संचित अनुभव: अभी उपलब्ध नहीं";
+        setStatus(automaticLearningStatus,
+          "स्वचालित Learning स्थिति पढ़ने में त्रुटि: " +
+          (learningError && learningError.message || String(learningError)),
+          true);
       }
     } catch (error) {
       setStatus(status, "Diagnostics उपलब्ध नहीं: " + (error && error.message || String(error)), true);
@@ -1224,6 +1300,34 @@ export async function mount(context) {
     }
   }
 
+  async function onAutomaticLearningToggle(event) {
+    if (disposed || busy) return;
+    automaticLearningToggle.disabled = true;
+    try {
+      const current = controller.learning.diagnostics();
+      if (current.automaticExperienceLearning === "active") {
+        await controller.disableAutomaticLearning();
+        await controller.flushAutomaticLearning();
+        setStatus(permissionStatus,
+          "स्वचालित Learning बंद है। आगे के Core Task परिणाम संग्रहित नहीं होंगे।");
+      } else {
+        await controller.enableAutomaticLearning(event);
+        setStatus(permissionStatus,
+          "स्वचालित Learning चालू है। स्थानीय Memory Read/Write अनुमति इसी Browser Session के लिए मिली है।");
+      }
+      await refreshStatus();
+    } catch (error) {
+      setStatus(automaticLearningStatus,
+        "स्वचालित Learning चालू/बंद नहीं हुई: " +
+        (error && error.message || String(error)), true);
+      setStatus(permissionStatus,
+        "अनुमति या प्रक्रिया पूरी नहीं हुई: " +
+        (error && error.message || String(error)), true);
+    } finally {
+      automaticLearningToggle.disabled = disposed;
+    }
+  }
+
   async function onSaveConversation(event) {
     if (!conversation.length) {
       setStatus(permissionStatus, "सुरक्षित करने के लिए बातचीत उपलब्ध नहीं है।", true);
@@ -1266,6 +1370,7 @@ export async function mount(context) {
   listen(memoryWriteButton, "click", event => { void onMemoryPermission(event, "write"); });
   listen(knowledgeReadButton, "click", onKnowledgePermission);
   listen(learningReadButton, "click", onLearningPermission);
+  listen(automaticLearningToggle, "click", onAutomaticLearningToggle);
   listen(saveConversationButton, "click", onSaveConversation);
   listen(input, "keydown", event => {
     if (event.key === "Enter" && !event.shiftKey) {
@@ -1320,7 +1425,7 @@ export async function selfTest() {
   const checks = [];
   const check = (id, passed, message = "") => checks.push({ id, passed: Boolean(passed), ...(message ? { message: String(message).slice(0, 1800) } : {}) });
   try {
-    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.2.0");
+    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.3.0");
     check("central-reasoning-engine-contract-imported",
       typeof createBrainReasoningEnginePart2 === "function" &&
       BRAIN_REASONING_ENGINE_ID_PART2 === "brain.reasoning.analyze");
@@ -1772,8 +1877,9 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
   const storageFixture = createMainBrainRuntimeTestStoragePart2();
   const app = createMainBrainRuntimeTestAppPart2();
   const hostListeners = new Map();
+  let permissionConfirmation = false;
   class RuntimeEvent {
-    constructor(type) { this.type = type; this.target = null; }
+    constructor(type) { this.type = type; this.target = null; this.isTrusted = false; }
   }
   const host = Object.create(globalThis);
   // Object.create(globalThis) preserves inherited accessors. In Node.js 24,
@@ -1785,7 +1891,9 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
     Date: { configurable: true, enumerable: true, writable: true, value: Date },
     AbortController: { configurable: true, enumerable: true, writable: true, value: AbortController },
     Event: { configurable: true, enumerable: true, writable: true, value: RuntimeEvent },
-    window: { configurable: true, enumerable: true, writable: true, value: { confirm: () => false } }
+    window: { configurable: true, enumerable: true, writable: true, value: {
+      confirm: () => permissionConfirmation
+    } }
   });
   host.addEventListener = (type, callback, options = {}) => {
     if (!hostListeners.has(type)) hostListeners.set(type, new Set());
@@ -1899,6 +2007,45 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         app.navigations.includes("jump-text") &&
         navigationChat.includes("पाठ / TTS"),
         "navigations=" + app.navigations.join(",") + "; chat tail=" + navigationChat);
+
+      const automaticToggle = root.querySelector(".main-brain-learning-panel button");
+      const automaticStatus = root.querySelector(".main-brain-learning-panel .status");
+      const automaticCount = root.querySelector(".main-brain-learning-panel p");
+      check("runtime-automatic-learning-panel-renders-default-off",
+        Boolean(automaticToggle && automaticStatus && automaticCount) &&
+        automaticToggle.textContent === "स्वचालित सीखना चालू करें" &&
+        automaticStatus.textContent.includes("बंद"));
+
+      if (automaticToggle) {
+        const deniedClick = new RuntimeEvent("click");
+        deniedClick.isTrusted = true;
+        await automaticToggle.dispatchEvent(deniedClick);
+        check("runtime-automatic-learning-requires-explicit-permission-confirmation",
+          controller.learning.diagnostics().automaticExperienceLearning === "disabled" &&
+          automaticToggle.textContent === "स्वचालित सीखना चालू करें");
+
+        permissionConfirmation = true;
+        const enabledClick = new RuntimeEvent("click");
+        enabledClick.isTrusted = true;
+        await automaticToggle.dispatchEvent(enabledClick);
+        check("runtime-automatic-learning-enables-through-main-app-ui-and-consent",
+          controller.learning.diagnostics().automaticExperienceLearning === "active" &&
+          automaticToggle.textContent === "स्वचालित सीखना बंद करें");
+
+        await controller.core.runTask("main-brain.app-status", {}, {});
+        await controller.flushAutomaticLearning();
+        await refreshStatus();
+        check("runtime-automatic-learning-counts-persisted-core-outcomes",
+          automaticCount.textContent.includes("संचित अनुभव: 1") &&
+          (await controller.listAutomaticObservations({ limit: 10 })).total === 1);
+
+        const disabledClick = new RuntimeEvent("click");
+        disabledClick.isTrusted = true;
+        await automaticToggle.dispatchEvent(disabledClick);
+        check("runtime-automatic-learning-stops-collection-from-main-app-ui",
+          controller.learning.diagnostics().automaticExperienceLearning === "disabled" &&
+          automaticToggle.textContent === "स्वचालित सीखना चालू करें");
+      }
 
       input.value = "मेरी स्मृति खोजें";
       await form.dispatchEvent({
