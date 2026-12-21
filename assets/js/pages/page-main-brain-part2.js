@@ -1318,7 +1318,7 @@ export async function mount(context) {
 
 export async function selfTest() {
   const checks = [];
-  const check = (id, passed, detail = "") => checks.push({ id, passed: Boolean(passed), ...(detail ? { detail } : {}) });
+  const check = (id, passed, message = "") => checks.push({ id, passed: Boolean(passed), ...(message ? { message: String(message).slice(0, 1800) } : {}) });
   try {
     check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.2.0");
     check("central-reasoning-engine-contract-imported",
