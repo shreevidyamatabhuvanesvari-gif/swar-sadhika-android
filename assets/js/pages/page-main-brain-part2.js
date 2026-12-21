@@ -15,7 +15,7 @@ import { createBrainKnowledgeEnginePart2 } from "../brain/brain-knowledge-engine
 import { createBrainLearningEnginePart2 } from "../brain/brain-learning-engine-part2.js";
 import { createBrainReasoningEnginePart2 } from "../brain/brain-reasoning-engine-part2.js";
 
-export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.3.0";
+export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.4.0";
 export const MAIN_BRAIN_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
 
 const CONTROLLER_KEY = "brain.main-controller.part2";
@@ -47,6 +47,44 @@ const IDENTITY_PATTERN = /(?:तुम\s+कौन|आप\s+कौन|अपन�
 function safeString(value, maximum = MAX_INPUT_CHARS) {
   if (typeof value !== "string") return "";
   return value.normalize("NFC").trim().slice(0, maximum);
+}
+
+function formatReasoningCoreStatus(coreDiagnostics, engineDiagnostics) {
+  const core = coreDiagnostics && typeof coreDiagnostics === "object"
+    ? coreDiagnostics
+    : {};
+  const engine = engineDiagnostics && typeof engineDiagnostics === "object"
+    ? engineDiagnostics
+    : {};
+  const coreState = typeof core.reasoningEngine === "string"
+    ? core.reasoningEngine
+    : "unknown";
+  const registered = core.reasoningEngineRegistered === true
+    ? "yes"
+    : core.reasoningEngineRegistered === false
+      ? "no"
+      : "unknown";
+  const enabled = core.reasoningEngineEnabled === true
+    ? "yes"
+    : core.reasoningEngineEnabled === false
+      ? "no"
+      : "unknown";
+  const moduleId = typeof core.reasoningEngineModuleId === "string" &&
+      core.reasoningEngineModuleId
+    ? core.reasoningEngineModuleId
+    : "—";
+  const version = typeof core.reasoningEngineVersion === "string" &&
+      core.reasoningEngineVersion
+    ? core.reasoningEngineVersion
+    : "—";
+  const instanceState = typeof engine.state === "string" ? engine.state : "unknown";
+
+  return "Reasoning Core: " + coreState +
+    " · Registered: " + registered +
+    " · Enabled: " + enabled +
+    " · Module: " + moduleId +
+    " · Version: " + version +
+    " · Engine Instance: " + instanceState;
 }
 
 function normalizeQuery(value) {
@@ -1192,7 +1230,7 @@ export async function mount(context) {
       setStatus(status,
         "Controller: " + current.state +
         " · Core: " + (current.core && current.core.state || "unknown") +
-        " · Reasoning: " + (current.reasoning && current.reasoning.state || "unknown") +
+        " · " + formatReasoningCoreStatus(current.core, current.reasoning) +
         " · Storage: " + (storage.backend || "unavailable") +
         " · Memory: " + (current.memory && current.memory.state || "unknown") +
         " · Knowledge: " + (current.knowledge && current.knowledge.state || "unknown") +
@@ -1629,9 +1667,46 @@ export function selfTest() {
   const checks = [];
   const check = (id, passed, detail = "") => checks.push({ id, passed: Boolean(passed), ...(detail ? { detail } : {}) });
   try {
-    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.3.0");
+    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.4.0");
     check("learning-engine-imported", typeof createBrainLearningEnginePart2 === "function");
     check("contextual-reasoning-engine-imported", typeof createBrainReasoningEnginePart2 === "function");
+    const readyReasoningStatus = formatReasoningCoreStatus({
+      reasoningEngine: "ready",
+      reasoningEngineRegistered: true,
+      reasoningEngineEnabled: true,
+      reasoningEngineModuleId: "brain.reasoning.analyze",
+      reasoningEngineVersion: "1.0.1"
+    }, { state: "ready" });
+    check("status-panel-uses-live-core-registration-and-version",
+      readyReasoningStatus.includes("Reasoning Core: ready") &&
+      readyReasoningStatus.includes("Registered: yes") &&
+      readyReasoningStatus.includes("Enabled: yes") &&
+      readyReasoningStatus.includes("Module: brain.reasoning.analyze") &&
+      readyReasoningStatus.includes("Version: 1.0.1") &&
+      readyReasoningStatus.includes("Engine Instance: ready"));
+    const disabledReasoningStatus = formatReasoningCoreStatus({
+      reasoningEngine: "disabled",
+      reasoningEngineRegistered: true,
+      reasoningEngineEnabled: false,
+      reasoningEngineModuleId: "brain.reasoning.analyze",
+      reasoningEngineVersion: "1.0.1"
+    }, { state: "ready" });
+    check("status-panel-distinguishes-registered-but-disabled-reasoning",
+      disabledReasoningStatus.includes("Reasoning Core: disabled") &&
+      disabledReasoningStatus.includes("Registered: yes") &&
+      disabledReasoningStatus.includes("Enabled: no"));
+    const absentReasoningStatus = formatReasoningCoreStatus({
+      reasoningEngine: "not-installed",
+      reasoningEngineRegistered: false,
+      reasoningEngineEnabled: false,
+      reasoningEngineModuleId: null,
+      reasoningEngineVersion: null
+    }, { state: "disposed" });
+    check("status-panel-distinguishes-unregistered-reasoning",
+      absentReasoningStatus.includes("Reasoning Core: not-installed") &&
+      absentReasoningStatus.includes("Registered: no") &&
+      absentReasoningStatus.includes("Module: —") &&
+      absentReasoningStatus.includes("Engine Instance: disposed"));
     check("deterministic-mode-declared", MAIN_BRAIN_ENGINE_MODE_PART2 === "deterministic-symbolic-local");
     check("greeting-intent", classifyRequest("नमस्कार").intent === "greeting");
     check("help-intent", classifyRequest("आप क्या कर सकते हैं?").intent === "help");
