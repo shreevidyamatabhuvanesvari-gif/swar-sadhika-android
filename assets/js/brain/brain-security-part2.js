@@ -3,7 +3,7 @@
  * and digest verification. This module never imports or executes downloaded code.
  */
 
-export const BRAIN_SECURITY_VERSION_PART2 = "1.2.0";
+export const BRAIN_SECURITY_VERSION_PART2 = "1.2.1";
 
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,95}$/i;
 const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9a-z.-]+)?(?:\+[0-9a-z.-]+)?$/i;
@@ -43,15 +43,18 @@ export function assertSafeBrainIdPart2(value, label = "ID") {
 export function cloneSafeJsonPart2(value) {
   let nodes = 0;
   let totalChars = 0;
+  function accountString(value) {
+    if (value.length > MAX_JSON_STRING_LENGTH) fail("पाठ का आकार अनुमत सीमा से अधिक है।", "JSON_STRING_LIMIT");
+    totalChars += value.length;
+    if (totalChars > MAX_JSON_TOTAL_CHARS) fail("कुल पाठ-आकार अनुमत सीमा से अधिक है।", "JSON_TOTAL_SIZE_LIMIT");
+  }
   function visit(input, depth) {
     nodes += 1;
     if (nodes > MAX_JSON_NODES) fail("डेटा में अनुमत सीमा से अधिक तत्व हैं।", "JSON_NODE_LIMIT");
     if (depth > MAX_JSON_DEPTH) fail("डेटा की nesting सीमा पार हुई।", "JSON_DEPTH_LIMIT");
     if (input === null || typeof input === "boolean") return input;
     if (typeof input === "string") {
-      if (input.length > MAX_JSON_STRING_LENGTH) fail("पाठ का आकार अनुमत सीमा से अधिक है।", "JSON_STRING_LIMIT");
-      totalChars += input.length;
-      if (totalChars > MAX_JSON_TOTAL_CHARS) fail("कुल पाठ-आकार अनुमत सीमा से अधिक है।", "JSON_TOTAL_SIZE_LIMIT");
+      accountString(input);
       return input;
     }
     if (typeof input === "number") {
@@ -86,6 +89,9 @@ export function cloneSafeJsonPart2(value) {
     const output = Object.create(null);
     for (const key of Object.keys(descriptors)) {
       if (FORBIDDEN_KEYS.has(key)) fail("संदिग्ध object key अस्वीकृत है।", "UNSAFE_OBJECT_KEY");
+      // JSON object property names are strings too; include them in both
+      // per-string and aggregate text budgets before copying the property.
+      accountString(key);
       const descriptor = descriptors[key];
       if (!descriptor.enumerable || !Object.hasOwn(descriptor, "value") || descriptor.get || descriptor.set) {
         fail("केवल enumerable data properties स्वीकार्य हैं।", "ACCESSOR_REJECTED");
@@ -326,6 +332,24 @@ export function selfTest() {
     try { const value = {}; Object.defineProperty(value, "x", { enumerable: true, get() { throw new Error("getter executed"); } }); cloneSafeJsonPart2(value); }
     catch (error) { accessorRejected = error.code === "ACCESSOR_REJECTED"; }
     check("accessor-properties-rejected-without-execution", accessorRejected);
+
+    let oversizedObjectKeyRejected = false;
+    try {
+      const oversizedKeyObject = Object.create(null);
+      oversizedKeyObject["k".repeat(MAX_JSON_STRING_LENGTH + 1)] = true;
+      cloneSafeJsonPart2(oversizedKeyObject);
+    } catch (error) { oversizedObjectKeyRejected = error.code === "JSON_STRING_LIMIT"; }
+    check("json-object-key-string-limit-enforced", oversizedObjectKeyRejected);
+
+    let aggregateObjectKeyLimitRejected = false;
+    try {
+      const aggregateKeyObject = Object.create(null);
+      const keyPrefix = "k".repeat(150000);
+      for (let index = 0; index < 7; index += 1) aggregateKeyObject[keyPrefix + index] = true;
+      cloneSafeJsonPart2(aggregateKeyObject);
+    } catch (error) { aggregateObjectKeyLimitRejected = error.code === "JSON_TOTAL_SIZE_LIMIT"; }
+    check("json-object-key-total-size-limit-enforced", aggregateObjectKeyLimitRejected);
+
     let manifestRejected = false;
     try { validateSkillManifestPart2({ schema: MANIFEST_SCHEMA, schemaVersion: 1, skills: [{ id: "bad", title: "Bad", version: "1.0.0", risk: "low", capabilities: [], execution: "builtin", file: "./remote.js" }] }); }
     catch (error) { manifestRejected = error.code === "EXECUTABLE_SKILL_REJECTED"; }

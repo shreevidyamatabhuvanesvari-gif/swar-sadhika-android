@@ -8,7 +8,7 @@
 
 import { assertSafeBrainIdPart2, cloneSafeJsonPart2 } from "./brain-security-part2.js";
 
-export const BRAIN_MEMORY_VERSION_PART2 = "1.0.0";
+export const BRAIN_MEMORY_VERSION_PART2 = "1.2.0";
 
 const MEMORY_RECORD_SCHEMA = "swar-sadhika.memory-record";
 const READER_MODULE_ID = "memory.reader";
@@ -26,6 +26,54 @@ const CATEGORIES = new Set([
 ]);
 const PRIVACY_LEVELS = new Set(["private", "app"]);
 const SECRET_KEY_PATTERN = /(?:password|passwd|passphrase|secret|access.?token|refresh.?token|api.?key|private.?key|credential)/i;
+
+const MAINTENANCE_LOCK_PREFIX = "swar-sadhika.memory-record-maintenance:";
+const MAINTENANCE_QUEUES = new Map();
+
+function assertTaskActive(signal) {
+  if (!signal || signal.aborted) {
+    fail("Memory Task रद्द किया गया।", "TASK_ABORTED");
+  }
+}
+
+function normalizeResultLimit(value) {
+  const limit = value === undefined ? MAX_RESULT_ITEMS : value;
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_RESULT_ITEMS) {
+    fail("Memory Result limit 1 से 100 के बीच होना चाहिए।", "INVALID_MEMORY_LIMIT");
+  }
+  return limit;
+}
+
+// Web Locks coordinate separate App page controllers and tabs when available.
+// The in-realm queue preserves the same guarantee for multiple Core instances
+// in this App when the browser does not expose navigator.locks.
+async function withMemoryMaintenanceLock(host, recordId, signal, operation) {
+  const lockName = MAINTENANCE_LOCK_PREFIX + recordId;
+  const lockManager = host && host.navigator && host.navigator.locks;
+  if (lockManager && typeof lockManager.request === "function") {
+    return lockManager.request(lockName, { mode: "exclusive", signal }, async () => {
+      assertTaskActive(signal);
+      return operation();
+    });
+  }
+
+  const previous = MAINTENANCE_QUEUES.get(lockName) || Promise.resolve();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const queued = previous.catch(() => {}).then(() => gate);
+  MAINTENANCE_QUEUES.set(lockName, queued);
+  await previous.catch(() => {});
+
+  try {
+    assertTaskActive(signal);
+    return await operation();
+  } finally {
+    release();
+    if (MAINTENANCE_QUEUES.get(lockName) === queued) {
+      MAINTENANCE_QUEUES.delete(lockName);
+    }
+  }
+}
 
 export class BrainMemoryErrorPart2 extends Error {
   constructor(message, code = "BRAIN_MEMORY_ERROR", details = null, cause = null) {
@@ -270,8 +318,28 @@ export function createBrainMemoryEnginePart2(options = {}) {
   async function run(moduleId, operation, input = {}) {
     assertReady();
     const taskId = makeId("memory-task", host, ++sequence);
-    const promise = core.runTask(moduleId, { operation, ...input }, { id: taskId });
-    activeTasks.set(taskId, promise);
+
+    // Core publishes brain:task-started synchronously from runTask(). Track a
+    // completion handle first so a re-entrant listener can cancel/dispose this
+    // task before runTask() returns its Promise to this engine.
+    let resolveTrackedCompletion;
+    const trackedCompletion = new Promise(resolve => {
+      resolveTrackedCompletion = resolve;
+    });
+    activeTasks.set(taskId, trackedCompletion);
+
+    let promise;
+    try {
+      promise = core.runTask(moduleId, { operation, ...input }, { id: taskId });
+    } catch (error) {
+      activeTasks.delete(taskId);
+      resolveTrackedCompletion();
+      throw error;
+    }
+
+    // The tracking handle always resolves (including task failure), avoiding
+    // an unhandled rejection while still allowing cleanup to await completion.
+    resolveTrackedCompletion(Promise.resolve(promise).then(() => undefined, () => undefined));
     try {
       const result = await promise;
       return result.output;
@@ -302,15 +370,27 @@ export function createBrainMemoryEnginePart2(options = {}) {
       risk: "medium",
       capabilities: ["memory.read"],
       execute: async ({ memory, input, signal }) => {
-        if (signal.aborted) fail("Memory Read Task रद्द किया गया।", "TASK_ABORTED");
+        assertTaskActive(signal);
         if (!memory) fail("Core ने Capability-checked Memory Facade नहीं दिया।", "MEMORY_FACADE_REQUIRED");
+        if (!input || typeof input !== "object" || Array.isArray(input)) {
+          fail("Memory Reader Input साधारण Object होना चाहिए।", "INVALID_MEMORY_TASK_INPUT");
+        }
 
         if (input.operation === "get") {
+          assertSafeBrainIdPart2(input.recordId, "Memory Record ID");
           const record = await memory.getRecord(input.recordId);
+          assertTaskActive(signal);
           return record && record.schema === MEMORY_RECORD_SCHEMA ? record : null;
         }
+
         if (input.operation === "list" || input.operation === "search" || input.operation === "history") {
+          const limit = input.operation === "history" ? null : normalizeResultLimit(input.limit);
+          if (input.operation === "history") {
+            assertSafeBrainIdPart2(input.logicalId, "Memory Logical ID");
+          }
           const records = await memory.listRecords({ limit: MAX_RECORDS });
+          assertTaskActive(signal);
+
           if (input.operation === "history") {
             return records
               .filter(record => record.schema === MEMORY_RECORD_SCHEMA && record.logicalId === input.logicalId)
@@ -320,10 +400,11 @@ export function createBrainMemoryEnginePart2(options = {}) {
             const current = activeVersions(records)
               .sort((a, b) => b.updatedAt - a.updatedAt);
             return {
-              records: current.slice(0, input.limit || MAX_RESULT_ITEMS),
+              records: current.slice(0, limit),
               truncated: records.length >= MAX_RECORDS
             };
           }
+
           const query = normalizeQuery(input.query);
           const tokens = [...new Set(query.split(/\s+/).filter(Boolean))];
           const current = activeVersions(records);
@@ -335,12 +416,15 @@ export function createBrainMemoryEnginePart2(options = {}) {
               b.record.importance - a.record.importance ||
               b.record.updatedAt - a.record.updatedAt
             )
-            .slice(0, input.limit || MAX_RESULT_ITEMS)
+            .slice(0, limit)
             .map(item => ({ record: item.record, score: item.score }));
           return { results, truncated: records.length >= MAX_RECORDS };
         }
+
         if (input.operation === "export") {
-          return memory.exportBackup();
+          const backup = await memory.exportBackup();
+          assertTaskActive(signal);
+          return backup;
         }
         fail("अज्ञात Memory Read Operation है।", "UNKNOWN_MEMORY_OPERATION");
       }
@@ -354,12 +438,16 @@ export function createBrainMemoryEnginePart2(options = {}) {
       risk: "high",
       capabilities: ["memory.write"],
       execute: async ({ memory, input, signal }) => {
-        if (signal.aborted) fail("Memory Write Task रद्द किया गया।", "TASK_ABORTED");
+        assertTaskActive(signal);
         if (!memory) fail("Core ने Capability-checked Memory Facade नहीं दिया।", "MEMORY_FACADE_REQUIRED");
+        if (!input || typeof input !== "object" || Array.isArray(input)) {
+          fail("Memory Writer Input साधारण Object होना चाहिए।", "INVALID_MEMORY_TASK_INPUT");
+        }
         consumeWriteApproval(input.approvalId);
 
         if (input.operation === "remember") {
           const normalized = normalizeMemoryInput(input.record);
+          assertTaskActive(signal);
           const now = Date.now();
           const id = makeId("memory", host, ++sequence);
           const record = {
@@ -390,54 +478,71 @@ export function createBrainMemoryEnginePart2(options = {}) {
       risk: "high",
       capabilities: ["memory.read", "memory.write"],
       execute: async ({ memory, input, signal }) => {
-        if (signal.aborted) fail("Memory Maintenance Task रद्द किया गया।", "TASK_ABORTED");
+        assertTaskActive(signal);
         if (!memory) fail("Core ने Capability-checked Memory Facade नहीं दिया।", "MEMORY_FACADE_REQUIRED");
-        consumeWriteApproval(input.approvalId);
+        if (!input || typeof input !== "object" || Array.isArray(input)) {
+          fail("Memory Maintenance Input साधारण Object होना चाहिए।", "INVALID_MEMORY_TASK_INPUT");
+        }
         if (input.operation !== "revise" && input.operation !== "archive") {
           fail("अज्ञात Memory Maintenance Operation है।", "UNKNOWN_MEMORY_OPERATION");
         }
+        assertSafeBrainIdPart2(input.recordId, "Memory Record ID");
+        consumeWriteApproval(input.approvalId);
 
-        const previous = await memory.getRecord(input.recordId);
-        if (!previous || previous.schema !== MEMORY_RECORD_SCHEMA) fail("संशोधित करने योग्य Memory Record नहीं मिला।", "MEMORY_RECORD_NOT_FOUND");
-        if (previous.status !== "active") fail("केवल सक्रिय Memory Record का नया संस्करण बनाया जा सकता है।", "MEMORY_RECORD_NOT_ACTIVE");
+        // A revision is a read-check-append sequence. Serialize that sequence
+        // per record so separate Controllers cannot supersede the same version.
+        return withMemoryMaintenanceLock(host, input.recordId, signal, async () => {
+          assertTaskActive(signal);
+          const previous = await memory.getRecord(input.recordId);
+          assertTaskActive(signal);
+          if (!previous || previous.schema !== MEMORY_RECORD_SCHEMA) {
+            fail("संशोधित करने योग्य Memory Record नहीं मिला।", "MEMORY_RECORD_NOT_FOUND");
+          }
+          if (previous.status !== "active") {
+            fail("केवल सक्रिय Memory Record का नया संस्करण बनाया जा सकता है।", "MEMORY_RECORD_NOT_ACTIVE");
+          }
 
-        const all = await memory.listRecords({ limit: MAX_RECORDS });
-        if (all.some(record =>
-          record.schema === MEMORY_RECORD_SCHEMA && record.supersedes === previous.id
-        )) {
-          fail("यह Memory Record पहले ही supersede हो चुका है।", "STALE_MEMORY_VERSION");
-        }
+          const all = await memory.listRecords({ limit: MAX_RECORDS });
+          assertTaskActive(signal);
+          if (all.some(record =>
+            record.schema === MEMORY_RECORD_SCHEMA && record.supersedes === previous.id
+          )) {
+            fail("यह Memory Record पहले ही supersede हो चुका है।", "STALE_MEMORY_VERSION");
+          }
 
-        const normalized = input.operation === "archive"
-          ? {
-              category: previous.category,
-              title: previous.title,
-              content: previous.content,
-              tags: previous.tags,
-              source: previous.source,
-              confidence: previous.confidence,
-              importance: previous.importance,
-              privacy: previous.privacy
-            }
-          : normalizeMemoryInput(input.patch, previous);
+          const normalized = input.operation === "archive"
+            ? {
+                category: previous.category,
+                title: previous.title,
+                content: previous.content,
+                tags: previous.tags,
+                source: previous.source,
+                confidence: previous.confidence,
+                importance: previous.importance,
+                privacy: previous.privacy
+              }
+            : normalizeMemoryInput(input.patch, previous);
 
-        const now = Date.now();
-        const next = {
-          schema: MEMORY_RECORD_SCHEMA,
-          id: makeId("memory", host, ++sequence),
-          logicalId: previous.logicalId,
-          ...normalized,
-          status: input.operation === "archive" ? "archived" : "active",
-          version: previous.version + 1,
-          supersedes: previous.id,
-          createdAt: previous.createdAt,
-          updatedAt: now,
-          provenance: input.operation === "archive"
-            ? "user-approved-archive"
-            : "user-approved-revision"
-        };
-        await memory.putRecord(next);
-        return next;
+          const now = Date.now();
+          const next = {
+            schema: MEMORY_RECORD_SCHEMA,
+            id: makeId("memory", host, ++sequence),
+            logicalId: previous.logicalId,
+            ...normalized,
+            status: input.operation === "archive" ? "archived" : "active",
+            version: previous.version + 1,
+            supersedes: previous.id,
+            createdAt: previous.createdAt,
+            updatedAt: now,
+            provenance: input.operation === "archive"
+              ? "user-approved-archive"
+              : "user-approved-revision"
+          };
+          // Check cancellation immediately before the irreversible Storage write.
+          assertTaskActive(signal);
+          await memory.putRecord(next);
+          return next;
+        });
       }
     });
     maintainerRegistered = true;
@@ -450,13 +555,23 @@ export function createBrainMemoryEnginePart2(options = {}) {
     if (state === "ready") return diagnostics();
     if (initializePromise) return initializePromise;
     state = "initializing";
-    initializePromise = (async () => {
+
+    // Defer registration to a microtask after publishing initializePromise.
+    // A synchronous brain:module-registered listener may call dispose(); the
+    // disposer must be able to observe and await this in-flight initialization.
+    const task = Promise.resolve().then(async () => {
       try {
+        if (state === "disposing" || state === "disposed") {
+          fail("Memory Engine बंद होने के दौरान Initialize रोका गया।", "MEMORY_ENGINE_DISPOSED");
+        }
         const coreStatus = core.getStatus();
         if (!coreStatus || coreStatus.state !== "ready") {
           fail("पहले Central Brain Core Initialize होना आवश्यक है।", "CORE_NOT_READY");
         }
         registerModules();
+        if (state === "disposing" || state === "disposed") {
+          fail("Memory Engine बंद होने के दौरान Module Registration रोका गया।", "MEMORY_ENGINE_DISPOSED");
+        }
         state = "ready";
         return diagnostics();
       } catch (error) {
@@ -472,14 +587,15 @@ export function createBrainMemoryEnginePart2(options = {}) {
           try { core.unregisterModule(READER_MODULE_ID); } catch (_) {}
           readerRegistered = false;
         }
-        state = "failed";
+        if (state !== "disposing" && state !== "disposed") state = "failed";
         initializePromise = null;
         if (error instanceof BrainMemoryErrorPart2) throw error;
         throw new BrainMemoryErrorPart2("Memory Engine Registration विफल हुआ।",
           "MEMORY_ENGINE_INIT_FAILED", null, error);
       }
-    })();
-    return initializePromise;
+    });
+    initializePromise = task;
+    return task;
   }
 
   function requestPermissions(event, options = {}) {
@@ -561,7 +677,9 @@ export function createBrainMemoryEnginePart2(options = {}) {
     for (const [taskId] of pending) {
       try { core.cancelTask(taskId, reason); } catch (_) {}
     }
-    if (pending.length) await Promise.allSettled(pending.map(([, promise]) => promise));
+    if (pending.length) {
+      await Promise.allSettled(pending.map(([, completion]) => completion));
+    }
     return pending.length;
   }
 
@@ -595,27 +713,42 @@ export function createBrainMemoryEnginePart2(options = {}) {
     state = "disposing";
     disposePromise = (async () => {
       approvals.clear();
-      const pending = [...activeTasks.entries()];
-      for (const [taskId] of pending) {
-        try { core.cancelTask(taskId, "memory-engine-disposed"); } catch (_) {}
+      try {
+        // If disposal is requested by a synchronous module-registration
+        // listener, finish (or roll back) the published initialization first.
+        if (initializePromise) {
+          try { await initializePromise; } catch (_) {}
+        }
+
+        const pending = [...activeTasks.entries()];
+        for (const [taskId] of pending) {
+          try { core.cancelTask(taskId, "memory-engine-disposed"); } catch (_) {}
+        }
+        if (pending.length) {
+          await Promise.allSettled(pending.map(([, completion]) => completion));
+        }
+
+        // The Core may already be disposing and may have cleared its registry.
+        // Cleanup is therefore best-effort, but this Engine must always reach
+        // its own terminal state and release approvals/task tracking.
+        if (maintainerRegistered) {
+          try { core.unregisterModule(MAINTAINER_MODULE_ID); } catch (_) {}
+          maintainerRegistered = false;
+        }
+        if (writerRegistered) {
+          try { core.unregisterModule(WRITER_MODULE_ID); } catch (_) {}
+          writerRegistered = false;
+        }
+        if (readerRegistered) {
+          try { core.unregisterModule(READER_MODULE_ID); } catch (_) {}
+          readerRegistered = false;
+        }
+        return true;
+      } finally {
+        approvals.clear();
+        activeTasks.clear();
+        state = "disposed";
       }
-      if (pending.length) {
-        await Promise.allSettled(pending.map(([, promise]) => promise));
-      }
-      if (maintainerRegistered) {
-        core.unregisterModule(MAINTAINER_MODULE_ID);
-        maintainerRegistered = false;
-      }
-      if (writerRegistered) {
-        core.unregisterModule(WRITER_MODULE_ID);
-        writerRegistered = false;
-      }
-      if (readerRegistered) {
-        core.unregisterModule(READER_MODULE_ID);
-        readerRegistered = false;
-      }
-      state = "disposed";
-      return true;
     })();
     return disposePromise;
   }
@@ -639,16 +772,21 @@ export function createBrainMemoryEnginePart2(options = {}) {
   });
 }
 
-function createMemoryEngineTestCore() {
+function createMemoryEngineTestCore(options = {}) {
   const modules = new Map();
-  const records = new Map();
+  const records = options.records instanceof Map ? options.records : new Map();
+  const hooks = options.hooks && typeof options.hooks === "object" ? options.hooks : {};
   const grants = new Set();
+  const controllers = new Map();
   let state = "ready";
   return {
     getStatus() { return { state }; },
     registerModule(descriptor) {
       if (modules.has(descriptor.id)) fail("duplicate test module", "DUPLICATE_MODULE");
       modules.set(descriptor.id, descriptor);
+      if (typeof hooks.afterRegisterModule === "function") {
+        hooks.afterRegisterModule(descriptor);
+      }
       return { id: descriptor.id };
     },
     unregisterModule(id) { return modules.delete(id); },
@@ -663,8 +801,15 @@ function createMemoryEngineTestCore() {
       if (missing.length) fail("capability required", "CAPABILITY_REQUIRED", { missingCapabilities: missing });
       const memory = {
         async getRecord(id) { return records.has(id) ? freezeSafe(records.get(id)) : null; },
-        async listRecords() { return [...records.values()].map(freezeSafe); },
-        async putRecord(record) { records.set(record.id, cloneSafeJsonPart2(record)); return true; },
+        async listRecords() {
+          if (typeof hooks.beforeListRecords === "function") await hooks.beforeListRecords();
+          return [...records.values()].map(freezeSafe);
+        },
+        async putRecord(record) {
+          if (typeof hooks.beforePutRecord === "function") await hooks.beforePutRecord(record);
+          records.set(record.id, cloneSafeJsonPart2(record));
+          return true;
+        },
         async exportBackup() {
           return freezeSafe({
             format: "test-backup",
@@ -673,16 +818,39 @@ function createMemoryEngineTestCore() {
         }
       };
       const controller = new AbortController();
-      const result = await module.execute({
-        taskId: taskOptions.id,
-        module,
-        input: freezeSafe(input),
-        signal: controller.signal,
-        memory
-      });
-      return { taskId: taskOptions.id, status: "completed", output: freezeSafe(result) };
+      controllers.set(taskOptions.id, controller);
+      try {
+        if (typeof hooks.onTaskStarted === "function") {
+          hooks.onTaskStarted({
+            taskId: taskOptions.id,
+            moduleId,
+            input: freezeSafe(input),
+            controller
+          });
+        }
+        // Match Core's tracked asynchronous executor boundary: task-started
+        // listeners may cancel before the module code receives control.
+        await Promise.resolve();
+        if (controller.signal.aborted) fail("test task cancelled", "TASK_ABORTED");
+        const result = await module.execute({
+          taskId: taskOptions.id,
+          module,
+          input: freezeSafe(input),
+          signal: controller.signal,
+          memory
+        });
+        if (controller.signal.aborted) fail("test task cancelled", "TASK_ABORTED");
+        return { taskId: taskOptions.id, status: "completed", output: freezeSafe(result) };
+      } finally {
+        controllers.delete(taskOptions.id);
+      }
     },
-    cancelTask() { return false; },
+    cancelTask(taskId, reason = "cancelled") {
+      const controller = controllers.get(taskId);
+      if (!controller) return false;
+      if (!controller.signal.aborted) controller.abort(reason);
+      return true;
+    },
     get records() { return records; },
     get modules() { return modules; }
   };
@@ -719,6 +887,32 @@ export async function selfTest() {
     } catch (error) { prematureRejected = error.code === "CORE_NOT_READY"; }
     check("requires-central-core-ready-before-registration", prematureRejected);
 
+    let registrationEngine = null;
+    let registrationDisposePromise = null;
+    let registrationDisposeTriggered = false;
+    const registrationCore = createMemoryEngineTestCore({
+      hooks: {
+        afterRegisterModule() {
+          if (!registrationDisposeTriggered) {
+            registrationDisposeTriggered = true;
+            registrationDisposePromise = registrationEngine.dispose();
+          }
+        }
+      }
+    });
+    registrationEngine = createBrainMemoryEnginePart2({ core: registrationCore, host });
+    const registrationOutcome = await registrationEngine.initialize().then(
+      () => "ready",
+      error => error && error.code || "failed"
+    );
+    if (registrationDisposePromise) await registrationDisposePromise;
+    check("dispose-during-registration-does-not-resurrect-engine",
+      registrationDisposeTriggered &&
+      registrationOutcome === "MEMORY_ENGINE_DISPOSED" &&
+      registrationEngine.diagnostics().state === "disposed" &&
+      registrationCore.modules.size === 0);
+    await registrationEngine.dispose();
+
     await engine.initialize();
     check("registers-reader-and-writer-through-core",
       engine.diagnostics().registeredModules.reader &&
@@ -754,6 +948,15 @@ export async function selfTest() {
     check("read-only-grant-allows-reading-and-ignores-unrelated-records",
       readOnlyList.records.length === 0 &&
       (await engine.get("unrelated-active-record")) === null);
+
+    let directCoreLimitRejected = false;
+    try {
+      await fakeCore.runTask("memory.reader", {
+        operation: "list",
+        limit: MAX_RESULT_ITEMS + 1
+      }, { id: "memory-reader-invalid-direct-limit" });
+    } catch (error) { directCoreLimitRejected = error.code === "INVALID_MEMORY_LIMIT"; }
+    check("reader-enforces-result-limit-through-direct-core-dispatch", directCoreLimitRejected);
 
     let readOnlyWriteRejected = false;
     try {
@@ -854,6 +1057,126 @@ export async function selfTest() {
     try { await engine.search(" "); }
     catch (error) { invalidQueryRejected = error.code === "INVALID_SEARCH_QUERY"; }
     check("invalid-search-query-rejected", invalidQueryRejected);
+
+    let taskStartDisposeEngine = null;
+    let taskStartDisposePromise = null;
+    let taskStartDisposeTriggered = false;
+    const taskStartDisposeCore = createMemoryEngineTestCore({
+      hooks: {
+        onTaskStarted(detail) {
+          if (detail.moduleId === READER_MODULE_ID && !taskStartDisposeTriggered) {
+            taskStartDisposeTriggered = true;
+            taskStartDisposePromise = taskStartDisposeEngine.dispose();
+          }
+        }
+      }
+    });
+    taskStartDisposeEngine = createBrainMemoryEnginePart2({ core: taskStartDisposeCore, host });
+    await taskStartDisposeEngine.initialize();
+    taskStartDisposeEngine.requestPermissions(
+      new MemoryTestEventPart2("click"),
+      { read: true, write: false }
+    );
+    const taskStartDisposeOutcome = await taskStartDisposeEngine.list().then(
+      () => "completed",
+      error => error && error.code || "failed"
+    );
+    if (taskStartDisposePromise) await taskStartDisposePromise;
+    check("dispose-during-task-start-cancels-before-memory-execution",
+      taskStartDisposeTriggered &&
+      taskStartDisposeOutcome === "TASK_ABORTED" &&
+      taskStartDisposeEngine.diagnostics().state === "disposed" &&
+      taskStartDisposeCore.modules.size === 0 &&
+      taskStartDisposeCore.records.size === 0);
+    await taskStartDisposeEngine.dispose();
+
+    let concurrentEngineA = null;
+    let concurrentEngineB = null;
+    try {
+      const sharedRecords = new Map();
+      const coreA = createMemoryEngineTestCore({ records: sharedRecords });
+      const coreB = createMemoryEngineTestCore({ records: sharedRecords });
+      concurrentEngineA = createBrainMemoryEnginePart2({ core: coreA, host });
+      concurrentEngineB = createBrainMemoryEnginePart2({ core: coreB, host });
+      await concurrentEngineA.initialize();
+      await concurrentEngineB.initialize();
+      concurrentEngineA.requestPermissions(new MemoryTestEventPart2("click"), { read: true, write: true });
+      concurrentEngineB.requestPermissions(new MemoryTestEventPart2("click"), { read: true, write: true });
+      const original = await concurrentEngineA.remember({
+        category: "fact",
+        title: "Concurrent revision test",
+        content: "Original"
+      }, concurrentEngineA.issueWriteApproval(new MemoryTestEventPart2("click")));
+      const concurrentResults = await Promise.allSettled([
+        concurrentEngineA.revise(original.id, {
+          title: "Concurrent revision A",
+          content: "Revision A"
+        }, concurrentEngineA.issueWriteApproval(new MemoryTestEventPart2("click"))),
+        concurrentEngineB.revise(original.id, {
+          title: "Concurrent revision B",
+          content: "Revision B"
+        }, concurrentEngineB.issueWriteApproval(new MemoryTestEventPart2("click")))
+      ]);
+      const fulfilled = concurrentResults.filter(item => item.status === "fulfilled");
+      const stale = concurrentResults.filter(item =>
+        item.status === "rejected" && item.reason && item.reason.code === "STALE_MEMORY_VERSION"
+      );
+      const history = await concurrentEngineA.history(original.logicalId);
+      check("concurrent-revisions-serialize-without-version-fork",
+        fulfilled.length === 1 && stale.length === 1 && history.length === 2 &&
+        history[0].version === 2 && history[1].version === 1);
+    } catch (error) {
+      check("concurrent-revisions-serialize-without-version-fork", false,
+        error && error.message ? error.message : String(error));
+    } finally {
+      if (concurrentEngineA) { try { await concurrentEngineA.dispose(); } catch (_) {} }
+      if (concurrentEngineB) { try { await concurrentEngineB.dispose(); } catch (_) {} }
+    }
+
+    let cancellationEngine = null;
+    try {
+      let releaseList = () => {};
+      let signalListEntered = () => {};
+      const listEntered = new Promise(resolve => { signalListEntered = resolve; });
+      const listGate = new Promise(resolve => { releaseList = resolve; });
+      const hooks = {
+        async beforeListRecords() {
+          signalListEntered();
+          await listGate;
+        }
+      };
+      const cancellationCore = createMemoryEngineTestCore({ hooks });
+      cancellationEngine = createBrainMemoryEnginePart2({ core: cancellationCore, host });
+      await cancellationEngine.initialize();
+      cancellationEngine.requestPermissions(new MemoryTestEventPart2("click"), { read: true, write: true });
+      const original = await cancellationEngine.remember({
+        category: "fact",
+        title: "Cancellation test",
+        content: "Original"
+      }, cancellationEngine.issueWriteApproval(new MemoryTestEventPart2("click")));
+      const revision = cancellationEngine.revise(original.id, {
+        title: "Cancelled revision",
+        content: "Must not be committed"
+      }, cancellationEngine.issueWriteApproval(new MemoryTestEventPart2("click")));
+      const revisionOutcome = revision.then(
+        () => "completed",
+        error => error && error.code || "failed"
+      );
+      await listEntered;
+      const cancellation = cancellationEngine.cancelActiveTasks("self-test-cancel");
+      releaseList();
+      const cancelledCount = await cancellation;
+      const outcome = await revisionOutcome;
+      check("cancelled-maintenance-does-not-append-after-pending-read",
+        cancelledCount === 1 && outcome === "TASK_ABORTED" &&
+        cancellationCore.records.size === 1 &&
+        cancellationCore.records.has(original.id));
+    } catch (error) {
+      check("cancelled-maintenance-does-not-append-after-pending-read", false,
+        error && error.message ? error.message : String(error));
+    } finally {
+      if (cancellationEngine) { try { await cancellationEngine.dispose(); } catch (_) {} }
+    }
 
     const beforeDispose = engine.diagnostics();
     await engine.dispose();

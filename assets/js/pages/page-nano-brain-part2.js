@@ -11,10 +11,39 @@ import { createBrainCorePart2 } from "../brain/brain-core-part2.js";
 import { createBrainMemoryEnginePart2 } from "../brain/brain-memory-engine-part2.js";
 import { createOpfsAssetStorePart2 } from "../brain/brain-storage-part2.js";
 
-export const NANO_BRAIN_PAGE_VERSION_PART2 = "1.1.0";
+export const NANO_BRAIN_PAGE_VERSION_PART2 = "1.1.1";
 
 const PAGE_TITLE = "नैनो ब्रेन — Foundation Console";
 const BRAIN_CAPABILITIES = Object.freeze(["memory.read", "memory.write"]);
+const PROBE_ID_PREFIX = "brain-page-probe-";
+const PROBE_ID_ATTEMPTS = 8;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function createProbeRecordId(host) {
+  const cryptoRef = host && host.crypto;
+  if (cryptoRef && typeof cryptoRef.randomUUID === "function") {
+    const uuid = cryptoRef.randomUUID();
+    if (typeof uuid === "string" && UUID_PATTERN.test(uuid)) {
+      return PROBE_ID_PREFIX + uuid.replace(/-/g, "");
+    }
+  }
+
+  const mathRef = host && host.Math && typeof host.Math.random === "function"
+    ? host.Math
+    : Math;
+  const randomSuffix = mathRef.random().toString(36).slice(2, 14) || "0";
+  return PROBE_ID_PREFIX + Date.now().toString(36) + "-" + randomSuffix;
+}
+
+async function createAvailableProbeRecordId(memory, host) {
+  for (let attempt = 0; attempt < PROBE_ID_ATTEMPTS; attempt += 1) {
+    const candidate = createProbeRecordId(host);
+    // Storage putRecord uses upsert semantics. Skip an existing key before
+    // writing so this temporary probe cannot intentionally replace user data.
+    if (await memory.getRecord(candidate) === null) return candidate;
+  }
+  throw new Error("स्थानीय Memory परीक्षण के लिए सुरक्षित, उपलब्ध Record ID नहीं बन सका।");
+}
 
 function makeElement(documentRef, tag, className = "", text = undefined) {
   const element = documentRef.createElement(tag);
@@ -475,13 +504,13 @@ export async function mount(context) {
     memoryProbeRunning = true;
     renderPermissions();
     let recordId = "";
+    let recordWritten = false;
     let probePassed = false;
 
     try {
       const memory = integration.getMemory();
-      const probeId = Date.now().toString(36);
-      recordId = "brain-page-probe-" + probeId;
-      const marker = "local-foundation-probe-" + probeId;
+      recordId = await createAvailableProbeRecordId(memory, host);
+      const marker = "local-foundation-probe-" + recordId.slice(PROBE_ID_PREFIX.length);
 
       await memory.putRecord({
         id: recordId,
@@ -489,6 +518,7 @@ export async function mount(context) {
         marker,
         createdAt: Date.now()
       });
+      recordWritten = true;
 
       const result = await memory.getRecord(recordId);
       probePassed = Boolean(result && result.id === recordId && result.marker === marker);
@@ -496,11 +526,12 @@ export async function mount(context) {
 
       const deletedRecordId = recordId;
       await memory.deleteRecord(deletedRecordId);
-      recordId = "";
       const afterDelete = await memory.getRecord(deletedRecordId);
       if (afterDelete !== null) {
         throw new Error("परीक्षण रिकॉर्ड हटाने के बाद भी उपलब्ध है।");
       }
+      recordId = "";
+      recordWritten = false;
 
       setStatus(
         memoryStatus,
@@ -513,7 +544,7 @@ export async function mount(context) {
         true
       );
     } finally {
-      if (recordId) {
+      if (recordId && recordWritten) {
         try { await integration.getMemory().deleteRecord(recordId); } catch (_) {}
       }
       memoryProbeRunning = false;
@@ -623,11 +654,24 @@ export async function mount(context) {
   });
 }
 
-export function selfTest() {
+export async function selfTest() {
   const checks = [];
   const check = (id, passed) => checks.push({ id, passed: Boolean(passed) });
 
-  check("page-version-declared", NANO_BRAIN_PAGE_VERSION_PART2 === "1.1.0");
+  check("page-version-declared", NANO_BRAIN_PAGE_VERSION_PART2 === "1.1.1");
+
+  const probeUuidA = "11111111-1111-4111-8111-111111111111";
+  const probeUuidB = "22222222-2222-4222-8222-222222222222";
+  const probeIds = [probeUuidA, probeUuidB];
+  const probeHost = { crypto: { randomUUID: () => probeIds.shift() } };
+  const existingProbeId = PROBE_ID_PREFIX + probeUuidA.replace(/-/g, "");
+  const selectedProbeId = await createAvailableProbeRecordId({
+    async getRecord(id) { return id === existingProbeId ? { id } : null; }
+  }, probeHost);
+  check("memory-probe-uses-randomized-valid-record-id",
+    selectedProbeId === PROBE_ID_PREFIX + probeUuidB.replace(/-/g, ""));
+  check("memory-probe-skips-existing-record-before-write",
+    selectedProbeId !== existingProbeId);
   check("bytes-zero-formatted", formatBytes(0) === "0 B");
   check("bytes-invalid-marked-unavailable", formatBytes(Number.NaN) === "उपलब्ध नहीं");
   check("indexeddb-best-effort-not-called-durable",
