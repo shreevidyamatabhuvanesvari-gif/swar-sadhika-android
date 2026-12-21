@@ -13,9 +13,10 @@ import { createBrainCorePart2 } from "../brain/brain-core-part2.js";
 import { createBrainMemoryEnginePart2 } from "../brain/brain-memory-engine-part2.js";
 import { createBrainKnowledgeEnginePart2 } from "../brain/brain-knowledge-engine-part2.js";
 import { createBrainLearningEnginePart2 } from "../brain/brain-learning-engine-part2.js";
-import { createBrainReasoningEnginePart2 } from "../brain/brain-reasoning-engine-part2.js";
+import { BRAIN_REASONING_ENGINE_ID_PART2, createBrainReasoningEnginePart2 } from "../brain/brain-reasoning-engine-part2.js";
+import { createBrainTaskPlannerPart2 } from "../brain/brain-task-planner-part2.js";
 
-export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.4.0";
+export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.5.0";
 export const MAIN_BRAIN_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
 
 const CONTROLLER_KEY = "brain.main-controller.part2";
@@ -288,39 +289,126 @@ function classifyRequest(rawText) {
   return { intent: "unsupported", confidence: 0.25, route: null, expression: null };
 }
 
-function buildPlan(classification) {
-  const plans = {
-    "greeting": ["इनपुट जाँचें", "अभिवादन पहचानें", "स्थानीय उत्तर दें"],
-    "help": ["उपलब्ध स्थानीय कौशल सूचीबद्ध करें", "सीमाएँ स्पष्ट करें"],
-    "identity": ["स्थानीय इंजन की वास्तविक प्रकृति बताएँ", "Neural Model की स्थिति स्पष्ट करें"],
-    "date-time": ["डिवाइस का वर्तमान समय लें", "स्थानीय तिथि और समय स्वरूपित करें"],
-    "app-status": ["Foundation Diagnostics पढ़ें", "Core और Storage स्थिति सत्यापित करें", "केवल प्राप्त स्थिति बताएँ"],
-    "navigate": ["Route allowlist सत्यापित करें", "Main App Page Loader को नेविगेशन दें", "परिणाम बताएँ"],
-    "calculate": ["गणितीय अभिव्यक्ति tokenize करें", "Operator precedence से गणना करें", "परिणाम की सीमा सत्यापित करें"],
-    "memory-search": ["Memory Permission जाँचें", "केवल स्वीकृत स्थानीय स्मृति खोजें", "प्राप्त अभिलेखों का सार दें"],
-    "knowledge-search": ["Knowledge Permission जाँचें", "स्वीकृत स्थानीय Knowledge खोजें", "स्रोत-सूचना सहित परिणाम दें"],
-    "unsupported": ["स्थानीय नियम और स्वीकृत ज्ञान जाँचें", "असमर्थित प्रश्न पर अनुमान लगाने से बचें"]
+const MAIN_BRAIN_PLANNER_DISPATCH_SKILLS = new Set([
+  "main-brain.app-status",
+  "main-brain.app-navigation",
+  "main-brain.memory-search",
+  "main-brain.knowledge-search"
+]);
+
+function buildPlannerRequest(rawText, reasoningResult, modules) {
+  if (!reasoningResult || reasoningResult.schema !== "swar-sadhika.brain-reasoning-result" ||
+      !reasoningResult.decision || typeof reasoningResult.intent !== "string") {
+    throw new TypeError("Task Planner को सत्यापित Reasoning Result आवश्यक है।");
+  }
+  if (!Array.isArray(modules)) {
+    throw new TypeError("Task Planner को Central Core की वास्तविक Module Registry आवश्यक है।");
+  }
+
+  const moduleMap = new Map(modules
+    .filter(item => item && typeof item.id === "string")
+    .map(item => [item.id, item]));
+  const reasoningModule = moduleMap.get(BRAIN_REASONING_ENGINE_ID_PART2);
+  if (!reasoningModule || reasoningModule.enabled === false) {
+    throw new Error("Contextual Reasoning Module Core में सक्रिय रूप से पंजीकृत नहीं है।");
+  }
+
+  const tasks = [{
+    id: "task.reasoning",
+    title: "स्थानीय तर्क निर्णय सत्यापित करें",
+    description: "Contextual Reasoning Result, निर्णय प्रकार और provenance की जाँच।",
+    priority: 5,
+    risk: "medium",
+    timeoutMs: 10000,
+    selectedModule: BRAIN_REASONING_ENGINE_ID_PART2,
+    requiredCapabilities: [],
+    verification: [
+      "Reasoning Result schema और decision contract उपलब्ध हों।",
+      "निर्णय केवल स्थानीय allowlisted Skill को संदर्भित करे।"
+    ]
+  }];
+
+  let dispatchSkill = "";
+  if (reasoningResult.decision.kind === "dispatch") {
+    dispatchSkill = reasoningResult.decision.requiredSkill;
+    if (!MAIN_BRAIN_PLANNER_DISPATCH_SKILLS.has(dispatchSkill)) {
+      throw new Error("Reasoning Dispatch Task Planner की सुरक्षित allowlist में उपलब्ध नहीं है।");
+    }
+    const dispatchModule = moduleMap.get(dispatchSkill);
+    if (!dispatchModule || dispatchModule.enabled === false) {
+      throw new Error("चयनित स्थानीय Skill Core में पंजीकृत या सक्रिय नहीं है: " + dispatchSkill);
+    }
+    const requiredCapabilities = Array.isArray(dispatchModule.capabilities)
+      ? dispatchModule.capabilities.slice()
+      : [];
+    tasks.push({
+      id: "task.local-dispatch",
+      title: "स्थानीय Skill: " + safeString(dispatchModule.title || dispatchSkill, 180),
+      description: "केवल सत्यापित Reasoning निर्णय के अनुसार Core Skill को अलग से dispatch करें।",
+      dependsOn: ["task.reasoning"],
+      priority: 4,
+      risk: requiredCapabilities.length ? "medium" : "low",
+      timeoutMs: 15000,
+      selectedModule: dispatchSkill,
+      requiredCapabilities,
+      verification: [
+        "चयनित Module ID Core Registry से मेल खाती हो।",
+        "आवश्यक Capabilities वास्तविक Module Manifest में घोषित हों।"
+      ]
+    });
+  } else if (!["respond", "unsupported"].includes(reasoningResult.decision.kind)) {
+    throw new Error("Reasoning Decision प्रकार Task Planner के लिए समर्थित नहीं है।");
+  }
+
+  return {
+    originalRequest: safeString(rawText, MAX_INPUT_CHARS),
+    normalizedIntent: safeString(reasoningResult.intent, 160),
+    context: {
+      reasoningStatus: safeString(reasoningResult.status || "unknown", 80),
+      decisionKind: reasoningResult.decision.kind,
+      dispatchSkill: dispatchSkill || null
+    },
+    constraints: {
+      maxParallel: 1,
+      maxPlanTimeoutMs: 30000,
+      maxTasks: 3
+    },
+    tasks
   };
-  const steps = plans[classification.intent] || plans.unsupported;
-  return Object.freeze({
-    intent: classification.intent,
-    state: "planned",
-    steps: Object.freeze(steps.map((description, index) =>
-      Object.freeze({ order: index + 1, description, state: "ready" })
-    ))
-  });
 }
 
-function validatePlan(plan) {
-  if (!plan || typeof plan !== "object" || !Array.isArray(plan.steps) || !plan.steps.length) {
-    throw new Error("Reasoning Plan अमान्य है।");
+function toDisplayPlannerPlan(plan) {
+  if (!plan || plan.schema !== "swar-sadhika.task-plan" ||
+      plan.state !== "PLANNED" || plan.executionAllowed !== false ||
+      !plan.validation || plan.validation.status !== "PASSED" ||
+      !Array.isArray(plan.tasks) || !plan.tasks.length ||
+      !Array.isArray(plan.waves) || !plan.waves.length) {
+    throw new Error("Central Task Planner ने असुरक्षित या अमान्य Plan लौटाया।");
   }
-  if (plan.steps.length > 8 || plan.steps.some((step, index) =>
-      !step || step.order !== index + 1 || typeof step.description !== "string" ||
-      step.state !== "ready")) {
-    throw new Error("Reasoning Plan validation विफल हुई।");
-  }
-  return true;
+  const steps = plan.tasks.map((task, index) => {
+    if (!task || typeof task.title !== "string" || !Number.isInteger(task.order) ||
+        !Number.isInteger(task.wave) || !Array.isArray(task.dependsOn)) {
+      throw new Error("Task Planner के किसी Task का संरचित विवरण अमान्य है।");
+    }
+    const dependencyText = task.dependsOn.length
+      ? " · निर्भरता: " + task.dependsOn.join(", ")
+      : "";
+    const moduleText = task.selectedModule ? " · Module: " + task.selectedModule : "";
+    return Object.freeze({
+      order: task.order || index + 1,
+      description: "चरण " + task.wave + ": " + safeString(task.title, 240) +
+        moduleText + dependencyText,
+      state: "planned"
+    });
+  });
+  return Object.freeze({
+    intent: safeString(plan.normalizedIntent || "स्थानीय अनुरोध", 160),
+    state: "planned",
+    mode: safeString(plan.mode || "deterministic-dependency-dag", 80),
+    executionAllowed: false,
+    waveCount: plan.waveCount,
+    steps: Object.freeze(steps)
+  });
 }
 
 function localSymbolicAnswer(classification, host = globalThis) {
@@ -442,6 +530,7 @@ function createMainBrainControllerPart2(options = {}) {
   const knowledge = createBrainKnowledgeEnginePart2({ core, host });
   const learning = createBrainLearningEnginePart2({ core, host });
   const reasoning = createBrainReasoningEnginePart2({ core, host });
+  const planner = createBrainTaskPlannerPart2({ core, host });
   let learningCaptureEnabled = false;
   let learningExperienceSequence = 0;
 
@@ -461,22 +550,7 @@ function createMainBrainControllerPart2(options = {}) {
 
   function registerSkills() {
     if (modulesRegistered) return;
-    core.registerModule({
-      id: "main-brain.symbolic-reasoner",
-      title: "Model-free Hindi/English Symbolic Reasoner",
-      version: MAIN_BRAIN_PAGE_VERSION_PART2,
-      risk: "low",
-      capabilities: [],
-      execute: async ({ input, signal }) => {
-        if (signal.aborted) throw new Error("Reasoning Task रद्द किया गया।");
-        const text = safeString(input && input.text);
-        const classification = classifyRequest(text);
-        const plan = buildPlan(classification);
-        validatePlan(plan);
-        const result = localSymbolicAnswer(classification, host);
-        return makeResult(classification.intent, result.answer, result.evidence, result.confidence, { plan });
-      }
-    });
+    // Local deterministic reasoning is registered by the dedicated Reasoning Engine.
     core.registerModule({
       id: "main-brain.app-status",
       title: "Read actual Main App diagnostics",
@@ -500,6 +574,7 @@ function createMainBrainControllerPart2(options = {}) {
           learning: learning.diagnostics(),
           learningCaptureEnabled,
           reasoning: reasoning.diagnostics(),
+          planner: planner.diagnostics(),
           neuralModelRuntime: "not-installed",
           externalAiApi: "not-used"
         };
@@ -556,6 +631,7 @@ function createMainBrainControllerPart2(options = {}) {
         await learning.initialize();
         reasoning.initialize();
         registerSkills();
+        await planner.initialize();
         state = "ready";
         lastError = null;
         try { options.app.emit("brain:main-ready", getStatus()); } catch (_) {}
@@ -589,6 +665,7 @@ function createMainBrainControllerPart2(options = {}) {
       learning: learning.diagnostics(),
       learningCaptureEnabled,
       reasoning: reasoning.diagnostics(),
+      planner: planner.diagnostics(),
       lastError
     });
   }
@@ -621,7 +698,18 @@ function createMainBrainControllerPart2(options = {}) {
     const reasoningEvidence = (reasoningResult.evidence || []).map(item =>
       (item.ruleId ? item.ruleId + ": " : "") + (item.statement || "")
     ).filter(Boolean);
+    const rawTaskPlan = await planner.createPlan(
+      buildPlannerRequest(text, reasoningResult, core.listModules())
+    );
+    const plannerValidation = planner.validatePlan(rawTaskPlan);
+    if (!plannerValidation || plannerValidation.status !== "PASSED" || plannerValidation.failed !== 0) {
+      throw new Error("Central Task Planner का स्वतंत्र Plan Validation विफल हुआ।");
+    }
+    const displayPlan = toDisplayPlannerPlan(rawTaskPlan);
     const reasoningDetails = {
+      plan: displayPlan,
+      taskPlan: rawTaskPlan,
+      plannerValidation,
       reasoning: reasoningResult,
       facts: reasoningResult.facts || [],
       assumptions: reasoningResult.assumptions || [],
@@ -656,6 +744,8 @@ function createMainBrainControllerPart2(options = {}) {
             " · Active Tasks: " + data.core.activeTaskCount +
             "\nMemory: " + data.memory.state + " · Knowledge: " + data.knowledge.state +
             "\nReasoning Engine: " + (data.reasoning && data.reasoning.state || "unknown") +
+            " · Task Planner: " + (data.planner && data.planner.state || "unknown") +
+            " · स्वायत्त निष्पादन: " + (data.core && data.core.autonomousExecution || "not-installed") +
             " · Neural Model Runtime: अनुपलब्ध · External AI API: उपयोग नहीं हुआ",
             reasoningEvidence.concat([
               "Main App Foundation Diagnostics",
@@ -826,8 +916,9 @@ function createMainBrainControllerPart2(options = {}) {
     if (state === "disposed") return false;
     state = "disposing";
     disposePromise = (async () => {
-      try { await reasoning.dispose(); } catch (_) {}
+      try { await planner.dispose(); } catch (_) {}
       try { await learning.dispose(); } catch (_) {}
+      try { await reasoning.dispose(); } catch (_) {}
       try { await knowledge.dispose(); } catch (_) {}
       try { await memory.dispose(); } catch (_) {}
       try { await core.dispose(); } catch (_) {}
@@ -858,6 +949,9 @@ function createMainBrainControllerPart2(options = {}) {
     core,
     memory,
     knowledge,
+    reasoning,
+    planner,
+    learning,
     integration
   });
 }
@@ -981,14 +1075,19 @@ export async function mount(context) {
   status.setAttribute("aria-live", "polite");
   const statusGrid = createElement(doc, "div", "main-brain-status-grid");
   const tiles = [
-    ["तर्क इंजन", "Rule-based · स्थानीय"],
-    ["Neural LLM", "उपलब्ध नहीं · मॉडल अपलोड आवश्यक नहीं"],
+    ["तर्क इंजन", "प्रारंभ की प्रतीक्षा"],
+    ["Task Planner", "प्रारंभ की प्रतीक्षा"],
+    ["Neural LLM", "not-installed"],
+    ["स्वायत्त निष्पादन", "not-installed"],
     ["बाहरी AI API", "उपयोग नहीं"],
     ["स्वचालित सीखना", "अभी सक्रिय नहीं"]
   ];
+  const tileValues = new Map();
   for (const item of tiles) {
     const tile = createElement(doc, "div", "main-brain-tile");
-    tile.append(createElement(doc, "strong", "", item[0]), createElement(doc, "span", "", item[1]));
+    const valueNode = createElement(doc, "span", "", item[1]);
+    tile.append(createElement(doc, "strong", "", item[0]), valueNode);
+    tileValues.set(item[0], valueNode);
     statusGrid.appendChild(tile);
   }
   const statusActions = createElement(doc, "div", "main-brain-quick-actions");
@@ -1191,7 +1290,7 @@ export async function mount(context) {
   const capabilityPanel = createElement(doc, "section", "panel");
   capabilityPanel.appendChild(createElement(doc, "h2", "", "यह संस्करण क्या कर सकता है"));
   const capabilityText = createElement(doc, "p", "subtle",
-    "• स्पष्ट हिंदी/अंग्रेज़ी commands की पहचान\n• सुरक्षित अंकगणित और तारीख/समय\n• वास्तविक App/Storage/Brain diagnostics\n• स्वीकृत route पर App नेविगेशन\n• अनुमति मिलने पर निजी Memory और accepted Knowledge की खोज\n\nयह संस्करण स्वयं प्रशिक्षित Neural Model, स्वतः तथ्य-सत्यापन या मनुष्य-जैसा मुक्त-रूप reasoning उपलब्ध होने का दावा नहीं करता।");
+    "• स्थानीय Contextual Symbolic Reasoning और सत्यापित गणना\n• Central Task Planner द्वारा bounded dependency DAG तथा Module/Capability validation\n• वास्तविक App/Storage/Brain diagnostics और allowlisted App नेविगेशन\n• अनुमति मिलने पर निजी Memory और accepted Knowledge की खोज\n\nTask Planner केवल योजना बनाता है; वह subtasks execute या permissions grant नहीं करता। Neural Model Runtime और स्वायत्त निष्पादन अभी उपलब्ध नहीं हैं।");
   capabilityPanel.appendChild(capabilityText);
 
   shell.append(overview, appPanel, permissionPanel, learningPanel, knowledgePanel, chatPanel, capabilityPanel);
@@ -1227,15 +1326,38 @@ export async function mount(context) {
     try {
       const current = await controller.getStatus();
       const storage = current.foundation && current.foundation.storage || {};
+      const plannerDiagnostics = current.planner || {};
+      const plannerState = current.core && current.core.taskPlanner || "unknown";
+      const neuralState = current.core && current.core.neuralModelRuntime || "not-installed";
+      const autonomousState = current.core && current.core.autonomousExecution || "not-installed";
+      if (tileValues.has("तर्क इंजन")) {
+        tileValues.get("तर्क इंजन").textContent =
+          (current.core && current.core.reasoningEngine || "unknown") +
+          " · " + (current.reasoning && current.reasoning.version || "");
+      }
+      if (tileValues.has("Task Planner")) {
+        tileValues.get("Task Planner").textContent = plannerState +
+          " · " + (plannerDiagnostics.mode || "DAG") +
+          " · " + (plannerDiagnostics.version || "");
+      }
+      if (tileValues.has("Neural LLM")) tileValues.get("Neural LLM").textContent = neuralState;
+      if (tileValues.has("स्वायत्त निष्पादन")) {
+        tileValues.get("स्वायत्त निष्पादन").textContent = autonomousState;
+      }
+      if (tileValues.has("स्वचालित सीखना")) {
+        tileValues.get("स्वचालित सीखना").textContent =
+          current.learning && current.learning.automaticExperienceLearning === "active" ? "ON" : "OFF";
+      }
       setStatus(status,
         "Controller: " + current.state +
         " · Core: " + (current.core && current.core.state || "unknown") +
         " · " + formatReasoningCoreStatus(current.core, current.reasoning) +
+        " · Task Planner: " + plannerState + " · " + (plannerDiagnostics.planning || "unavailable") +
         " · Storage: " + (storage.backend || "unavailable") +
         " · Memory: " + (current.memory && current.memory.state || "unknown") +
         " · Knowledge: " + (current.knowledge && current.knowledge.state || "unknown") +
-        " · Neural Model: not installed",
-        current.state !== "ready");
+        " · Neural Model: " + neuralState + " · Autonomous Execution: " + autonomousState,
+        current.state !== "ready" || plannerState !== "ready");
     } catch (error) {
       setStatus(status, "Diagnostics उपलब्ध नहीं: " + (error && error.message || String(error)), true);
     }
@@ -1735,8 +1857,65 @@ export function selfTest() {
     check("unknown-route-rejected", unknownRouteRejected);
     const unsupported = classifyRequest("मुझे क्वांटम फील्ड थ्योरी समझाइए");
     check("unsupported-question-not-misclassified", unsupported.intent === "unsupported");
-    const plan = buildPlan(classifyRequest("2 + 2"));
-    check("planner-produces-ordered-plan", validatePlan(plan) === true && plan.steps.length > 0);
+    const plannerModules = [
+      { id: BRAIN_REASONING_ENGINE_ID_PART2, title: "Reasoning", capabilities: [], enabled: true },
+      { id: "main-brain.memory-search", title: "Memory Search", capabilities: ["memory.read"], enabled: true }
+    ];
+    const plannerRequest = buildPlannerRequest("मेरी स्मृति खोजें", {
+      schema: "swar-sadhika.brain-reasoning-result",
+      status: "dispatch-required",
+      intent: "memory-search",
+      decision: {
+        kind: "dispatch",
+        requiredSkill: "main-brain.memory-search",
+        skillInput: { query: "स्मृति" }
+      }
+    }, plannerModules);
+    check("central-planner-request-uses-registered-reasoner-and-dispatch-module",
+      plannerRequest.tasks.length === 2 &&
+      plannerRequest.tasks[0].selectedModule === BRAIN_REASONING_ENGINE_ID_PART2 &&
+      plannerRequest.tasks[1].selectedModule === "main-brain.memory-search" &&
+      plannerRequest.tasks[1].dependsOn.includes("task.reasoning") &&
+      plannerRequest.tasks[1].requiredCapabilities.includes("memory.read"));
+    const plannerDisplay = toDisplayPlannerPlan({
+      schema: "swar-sadhika.task-plan",
+      mode: "deterministic-dependency-dag",
+      state: "PLANNED",
+      executionAllowed: false,
+      normalizedIntent: "memory-search",
+      validation: { status: "PASSED" },
+      waveCount: 2,
+      waves: [{ number: 1 }, { number: 2 }],
+      tasks: [
+        { id: "task.reasoning", order: 1, wave: 1, title: "Reasoning", selectedModule: BRAIN_REASONING_ENGINE_ID_PART2, dependsOn: [] },
+        { id: "task.local-dispatch", order: 2, wave: 2, title: "Memory Search", selectedModule: "main-brain.memory-search", dependsOn: ["task.reasoning"] }
+      ]
+    });
+    check("planner-display-preserves-dependency-order-and-disables-execution",
+      plannerDisplay.steps.length === 2 &&
+      plannerDisplay.steps[0].order === 1 &&
+      plannerDisplay.steps[1].description.includes("निर्भरता: task.reasoning") &&
+      plannerDisplay.executionAllowed === false);
+    const unsupportedPlannerRequest = buildPlannerRequest("असमर्थित प्रश्न", {
+      schema: "swar-sadhika.brain-reasoning-result",
+      status: "unsupported",
+      intent: "unsupported",
+      decision: { kind: "unsupported" }
+    }, plannerModules);
+    check("unsupported-request-does-not-invent-a-dispatch-skill",
+      unsupportedPlannerRequest.tasks.length === 1 &&
+      unsupportedPlannerRequest.tasks[0].selectedModule === BRAIN_REASONING_ENGINE_ID_PART2);
+    let unregisteredPlannerDispatchRejected = false;
+    try {
+      buildPlannerRequest("अनधिकृत अनुरोध", {
+        schema: "swar-sadhika.brain-reasoning-result",
+        status: "dispatch-required",
+        intent: "unknown",
+        decision: { kind: "dispatch", requiredSkill: "root.shell" }
+      }, plannerModules);
+    } catch (_) { unregisteredPlannerDispatchRejected = true; }
+    check("planner-rejects-unallowlisted-dispatch-target",
+      unregisteredPlannerDispatchRejected);
   } catch (error) {
     checks.push({ id: "self-test-unexpected-error", passed: false, detail: error && error.message || String(error) });
   }
