@@ -1,6 +1,7 @@
 /* Swar-Sadhika Nano Brain — Foundation Regression Suite Part 2.
  * Aggregates the real self-tests exported by Security, Storage, Integration,
  * Central Core, Memory, Knowledge, Learning, Task Planner and Brain Page modules.
+ * It also verifies real Reasoning Engine registration and execution through Core.
  *
  * This file does not replace those tests, mock their results, or claim
  * Android-device / Strict-Offline certification. A suite fails if its
@@ -10,17 +11,17 @@
 
 import { selfTest as runSecuritySelfTest } from "./brain-security-part2.js";
 import { selfTest as runStorageSelfTest } from "./brain-storage-part2.js";
-import { selfTest as runIntegrationSelfTest } from "./brain-integration-foundation-part2.js";
-import { selfTest as runBrainCoreSelfTest } from "./brain-core-part2.js";
+import { createBrainIntegrationPart2, selfTest as runIntegrationSelfTest } from "./brain-integration-foundation-part2.js";
+import { createBrainCorePart2, selfTest as runBrainCoreSelfTest } from "./brain-core-part2.js";
 import { selfTest as runBrainMemorySelfTest } from "./brain-memory-engine-part2.js";
 import { selfTest as runBrainKnowledgeSelfTest } from "./brain-knowledge-engine-part2.js";
 import { selfTest as runBrainLearningSelfTest } from "./brain-learning-engine-part2.js";
 import { selfTest as runBrainTaskPlannerSelfTest } from "./brain-task-planner-part2.js";
-import { selfTest as runBrainReasoningSelfTest } from "./brain-reasoning-engine-part2.js";
+import { createBrainReasoningEnginePart2, selfTest as runBrainReasoningSelfTest } from "./brain-reasoning-engine-part2.js";
 import { selfTest as runNanoBrainPageSelfTest } from "../pages/page-nano-brain-part2.js";
 import { selfTest as runMainBrainPageSelfTest } from "../pages/page-main-brain-part2.js";
 
-export const BRAIN_FOUNDATION_SELFTEST_VERSION_PART2 = "1.6.0";
+export const BRAIN_FOUNDATION_SELFTEST_VERSION_PART2 = "1.7.0";
 
 const SUITES = Object.freeze([
   Object.freeze({
@@ -69,16 +70,174 @@ const SUITES = Object.freeze([
     run: runBrainReasoningSelfTest
   }),
   Object.freeze({
+    id: "reasoning-core-integration",
+    name: "Real Reasoning Engine Registration and Core Dispatch",
+    run: runReasoningCoreIntegrationSelfTest
+  }),
+  Object.freeze({
     id: "nano-brain-page",
     name: "Nano Brain Page",
     run: runNanoBrainPageSelfTest
   }),
   Object.freeze({
     id: "main-brain-page",
-    name: "Main Brain Page — deterministic symbolic engine",
+    name: "Main Brain Page — contextual Reasoning and deterministic symbolic integration",
     run: runMainBrainPageSelfTest
   })
 ]);
+
+async function runReasoningCoreIntegrationSelfTest() {
+  const checks = [];
+  const check = (id, passed, message = "") => checks.push(Object.freeze({
+    id,
+    passed: Boolean(passed),
+    ...(message ? { message } : {})
+  }));
+
+  const listeners = new Map();
+  const emitted = [];
+  const records = new Map();
+  const metadata = new Map();
+  const events = [];
+  const app = Object.freeze({
+    version: "foundation-reasoning-integration-test",
+    emit(name, detail) {
+      emitted.push({ name, detail });
+      for (const callback of listeners.get(name) || []) {
+        callback(detail, { type: name });
+      }
+    },
+    on(name, callback) {
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name).add(callback);
+      return () => listeners.get(name).delete(callback);
+    },
+    async navigate(route) {
+      return { route, status: "test-only" };
+    }
+  });
+
+  let integration = null;
+  let core = null;
+  let reasoning = null;
+
+  const storageFactory = async () => ({
+    async diagnostics() {
+      return {
+        backend: "memory",
+        persistent: false,
+        durability: "volatile",
+        volatileFallback: true,
+        databaseVersion: null
+      };
+    },
+    async getRecord(id) { return records.get(id) || null; },
+    async putRecord(record) { records.set(record.id, record); return true; },
+    async deleteRecord(id) { return records.delete(id); },
+    async listRecords() { return [...records.values()]; },
+    async getMetadata(key) { return metadata.has(key) ? metadata.get(key) : null; },
+    async putMetadata(key, value) { metadata.set(key, value); return true; },
+    async appendEvent(event) { events.push(event); return true; },
+    async listEvents() { return events.slice(); },
+    async requestPersistentStorage() { return { supported: false, granted: false }; },
+    async exportBackup() { return { format: "foundation-test", records: [...records.values()] }; },
+    async importBackup() { return { records: 0 }; },
+    async restoreBackup() { return { records: 0 }; },
+    async dispose() { return true; }
+  });
+
+  try {
+    integration = createBrainIntegrationPart2({
+      app,
+      host: globalThis,
+      storageFactory
+    });
+    core = createBrainCorePart2({ integration, host: globalThis });
+    await core.initialize();
+
+    const before = await core.diagnostics();
+    check(
+      "real-core-reports-reasoning-not-installed-before-registration",
+      before.reasoningEngine === "not-installed" &&
+      before.reasoningEngineRegistered === false &&
+      before.moduleCount === 0
+    );
+
+    reasoning = createBrainReasoningEnginePart2({ core, host: globalThis });
+    const initialized = reasoning.initialize();
+    const after = await core.diagnostics();
+    const module = core.listModules().find(item =>
+      item.id === "brain.reasoning.analyze"
+    );
+
+    check(
+      "real-reasoning-engine-registers-with-real-core",
+      initialized.state === "ready" &&
+      reasoning.getStatus().registeredWithCore === true &&
+      Boolean(module)
+    );
+    check(
+      "real-core-diagnostics-report-reasoning-version-and-active-state",
+      after.reasoningEngine === "ready" &&
+      after.reasoningEngineRegistered === true &&
+      after.reasoningEngineEnabled === true &&
+      after.reasoningEngineModuleId === "brain.reasoning.analyze" &&
+      after.reasoningEngineVersion === reasoning.version
+    );
+
+    const task = await reasoning.run("नमस्कार", {
+      id: "foundation-real-reasoning-core-task"
+    });
+    const afterTask = await core.diagnostics();
+    check(
+      "real-reasoning-answer-executes-through-core-task-dispatch",
+      task && task.schema === "swar-sadhika.brain-reasoning-result" &&
+      task.status === "completed" &&
+      task.decision && task.decision.kind === "respond" &&
+      afterTask.activeTaskCount === 0 &&
+      emitted.some(item => item.name === "brain:task-completed" &&
+        item.detail && item.detail.moduleId === "brain.reasoning.analyze")
+    );
+
+    await reasoning.dispose();
+    reasoning = null;
+    const afterDispose = await core.diagnostics();
+    check(
+      "real-reasoning-dispose-unregisters-module-from-core-diagnostics",
+      afterDispose.reasoningEngine === "not-installed" &&
+      afterDispose.reasoningEngineRegistered === false &&
+      afterDispose.reasoningEngineModuleId === null &&
+      !core.listModules().some(item => item.id === "brain.reasoning.analyze")
+    );
+  } catch (error) {
+    check(
+      "reasoning-core-integration-selftest-unexpected-error",
+      false,
+      error && error.message ? error.message : String(error)
+    );
+  } finally {
+    if (reasoning) {
+      try { await reasoning.dispose(); } catch (_) {}
+    }
+    if (core) {
+      try { await core.dispose(); } catch (_) {}
+    }
+    if (integration) {
+      try { await integration.dispose(); } catch (_) {}
+    }
+  }
+
+  const passed = checks.filter(item => item.passed).length;
+  return Object.freeze({
+    module: "brain-reasoning-core-integration-part2",
+    version: "1.0.0",
+    status: passed === checks.length ? "PASSED" : "FAILED",
+    total: checks.length,
+    passed,
+    failed: checks.length - passed,
+    checks: Object.freeze(checks)
+  });
+}
 
 function normalizeFailure(name, error) {
   const message = error && error.message ? error.message : String(error);
