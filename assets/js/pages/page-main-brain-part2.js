@@ -1776,6 +1776,12 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
     constructor(type) { this.type = type; this.target = null; }
   }
   const host = Object.create(globalThis);
+  // Object.create(globalThis) does not preserve receiver-sensitive browser
+  // accessors such as crypto. Expose the native objects as own properties so
+  // Core/Planner can call randomUUID with the correct Crypto receiver.
+  host.crypto = globalThis.crypto;
+  host.Date = Date;
+  host.AbortController = AbortController;
   host.Event = RuntimeEvent;
   host.window = { confirm: () => false };
   host.addEventListener = (type, callback, options = {}) => {
