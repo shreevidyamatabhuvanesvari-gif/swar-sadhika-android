@@ -613,7 +613,8 @@ export function createBrainLearningEnginePart2(options = {}) {
         assertTaskActive(signal);
         if (!memory) fail("Core ने Capability-checked Memory Facade उपलब्ध नहीं कराया।", "MEMORY_FACADE_REQUIRED");
         if (!input || typeof input !== "object" || Array.isArray(input) ||
-            Object.keys(input).some(key => key !== "observation")) {
+            input.operation !== "observe" ||
+            Object.keys(input).some(key => key !== "operation" && key !== "observation")) {
           fail("Automatic Learning Observation Input अमान्य है।", "INVALID_LEARNING_OBSERVATION");
         }
         const observation = input.observation;
