@@ -18,7 +18,7 @@ import {
   validateSkillManifestPart2
 } from "./brain-security-part2.js";
 
-export const BRAIN_CORE_VERSION_PART2 = "1.0.0";
+export const BRAIN_CORE_VERSION_PART2 = "1.0.1";
 
 const MANIFEST_SCHEMA = "swar-sadhika.brain.skill-registry";
 const MAX_TASK_ID_LENGTH = 96;
@@ -357,7 +357,9 @@ export function createBrainCorePart2(options = {}) {
         return snapshot;
       } catch (error) {
         modules.clear();
-        state = "failed";
+        // Disposal owns the terminal lifecycle transition. A pending
+        // initialization rejection must not overwrite "disposing"/"disposed".
+        if (state !== "disposing" && state !== "disposed") state = "failed";
         lastError = safeError(error);
         initializationPromise = null;
         if (error instanceof BrainCoreErrorPart2) throw error;
@@ -417,6 +419,11 @@ export function createBrainCorePart2(options = {}) {
     if (state === "disposed") return Promise.resolve(false);
     state = "disposing";
     disposePromise = (async () => {
+      // Preserve lifecycle ordering when dispose() races with initialize().
+      // The Integration may still be opening local storage at this point.
+      if (initializationPromise) {
+        try { await initializationPromise; } catch (_) {}
+      }
       const activeTasks = [...tasks.values()];
       for (const task of activeTasks) {
         if (!task.controller.signal.aborted) {
@@ -641,6 +648,65 @@ export async function selfTest() {
   } finally {
     await core.dispose();
     await integration.dispose();
+  }
+
+  // A caller may dispose the Core while its Integration initialization is
+  // still pending. Disposal must wait, and the late rejection must not
+  // resurrect the Core into the "failed" state.
+  let releaseInitialization = () => {};
+  let delayedIntegration = null;
+  let delayedCore = null;
+  try {
+    delayedIntegration = createFakeIntegrationPart2();
+    const originalInitialize = delayedIntegration.initialize.bind(delayedIntegration);
+    const initializationGate = new Promise(resolve => {
+      releaseInitialization = resolve;
+    });
+    delayedIntegration.initialize = async () => {
+      await initializationGate;
+      return originalInitialize();
+    };
+
+    delayedCore = createBrainCorePart2({
+      integration: delayedIntegration,
+      host: globalThis
+    });
+    const initializing = delayedCore.initialize();
+    let disposalSettled = false;
+    const disposing = delayedCore.dispose().then(() => {
+      disposalSettled = true;
+    });
+
+    await Promise.resolve();
+    const disposalWaitedForInitialization =
+      delayedCore.getStatus().state === "disposing" && !disposalSettled;
+
+    releaseInitialization();
+    let initializationErrorCode = "";
+    try { await initializing; }
+    catch (error) { initializationErrorCode = error.code || ""; }
+    await disposing;
+
+    check(
+      "core-dispose-waits-for-inflight-initialization",
+      disposalWaitedForInitialization &&
+        initializationErrorCode === "CORE_DISPOSED" &&
+        delayedCore.getStatus().state === "disposed"
+    );
+  } catch (error) {
+    releaseInitialization();
+    if (delayedCore) {
+      try { await delayedCore.dispose(); } catch (_) {}
+    }
+    check(
+      "core-dispose-waits-for-inflight-initialization",
+      false,
+      error && error.message ? error.message : String(error)
+    );
+  } finally {
+    if (delayedIntegration) {
+      try { await delayedIntegration.dispose(); } catch (_) {}
+    }
   }
 
   return Object.freeze({
