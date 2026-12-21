@@ -11,7 +11,7 @@
 
 import { assertSafeBrainIdPart2, cloneSafeJsonPart2 } from "./brain-security-part2.js";
 
-export const BRAIN_LEARNING_VERSION_PART2 = "1.1.0";
+export const BRAIN_LEARNING_VERSION_PART2 = "1.2.0";
 export const BRAIN_LEARNING_READER_ID_PART2 = "learning.reader";
 export const BRAIN_LEARNING_WRITER_ID_PART2 = "learning.proposer";
 export const BRAIN_LEARNING_OBSERVER_ID_PART2 = "learning.observer";
@@ -403,6 +403,7 @@ export function createBrainLearningEnginePart2(options = {}) {
   const automaticUnsubscribers = [];
   const automaticTaskStarts = new Map();
   const automaticTaskIds = new Set();
+  const automaticObservationPromises = new Set();
   const approvals = new Map();
   const activeTasks = new Map();
 
@@ -759,8 +760,17 @@ export function createBrainLearningEnginePart2(options = {}) {
     return run(BRAIN_LEARNING_READER_ID_PART2, "get", { candidateId });
   }
 
+  async function flushAutomaticLearning() {
+    assertReady();
+    while (automaticObservationPromises.size) {
+      await Promise.allSettled([...automaticObservationPromises]);
+    }
+    return diagnostics();
+  }
+
   async function listAutomaticObservations(options = {}) {
     assertReady();
+    await flushAutomaticLearning();
     if (!options || typeof options !== "object" || Array.isArray(options)) {
       fail("Automatic Learning List विकल्प साधारण Object होने चाहिए।", "INVALID_OBSERVATION_OPTIONS");
     }
@@ -828,10 +838,15 @@ export function createBrainLearningEnginePart2(options = {}) {
         durationMs: Number.isFinite(startedAt) ? Math.max(0, completedAt - startedAt) : 0,
         errorCode
       };
-      void run(BRAIN_LEARNING_OBSERVER_ID_PART2, "observe", { observation })
+      const observationPromise = run(
+        BRAIN_LEARNING_OBSERVER_ID_PART2, "observe", { observation }
+      );
+      automaticObservationPromises.add(observationPromise);
+      observationPromise
         .catch(error => {
           automaticLearningLastError = error && error.code || "AUTOMATIC_OBSERVATION_FAILED";
-        });
+        })
+        .finally(() => automaticObservationPromises.delete(observationPromise));
     } catch (error) {
       automaticLearningLastError = error && error.code || "INVALID_TASK_OUTCOME_EVENT";
     }
@@ -889,6 +904,7 @@ export function createBrainLearningEnginePart2(options = {}) {
     }
     const pending = pendingIds.map(id => activeTasks.get(id)).filter(Boolean);
     if (pending.length) await Promise.allSettled(pending);
+    await flushAutomaticLearning();
     automaticTaskIds.clear();
     return diagnostics();
   }
@@ -983,6 +999,7 @@ export function createBrainLearningEnginePart2(options = {}) {
       automaticObservationCount,
       automaticObservationLimit: MAX_AUTOMATIC_OBSERVATIONS,
       automaticObservationLastError: automaticLearningLastError,
+      automaticPendingObservationCount: automaticObservationPromises.size,
       automaticRuleActivation: "approval-required",
       activeTaskCount: activeTasks.size,
       coreState: core.getStatus().state
@@ -1050,6 +1067,7 @@ export function createBrainLearningEnginePart2(options = {}) {
     issueWriteApproval,
     enableAutomaticLearning,
     disableAutomaticLearning,
+    flushAutomaticLearning,
     listAutomaticObservations,
     proposeCandidate,
     reviewCandidate,
@@ -1438,9 +1456,7 @@ export async function selfTest() {
       startedAt,
       completedAt: startedAt + 25
     });
-    for (let index = 0; index < 12 && autoEngine.diagnostics().activeTaskCount; index += 1) {
-      await Promise.resolve();
-    }
+    await autoEngine.flushAutomaticLearning();
     const observations = await autoEngine.listAutomaticObservations({ limit: 10 });
     const storedObservation = observations.results.find(item =>
       item && item.schema === OBSERVATION_SCHEMA &&
@@ -1468,9 +1484,7 @@ export async function selfTest() {
       startedAt: Date.now() - 1,
       completedAt: Date.now()
     });
-    for (let index = 0; index < 8 && autoEngine.diagnostics().activeTaskCount; index += 1) {
-      await Promise.resolve();
-    }
+    await autoEngine.flushAutomaticLearning();
     const afterDisable = await autoEngine.listAutomaticObservations({ limit: 10 });
     check("disabled-automatic-learning-stops-future-observation-writes",
       afterDisable.total === countBeforeDisable);
