@@ -2008,9 +2008,10 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         navigationChat.includes("पाठ / TTS"),
         "navigations=" + app.navigations.join(",") + "; chat tail=" + navigationChat);
 
-      const automaticToggle = root.querySelector(".main-brain-learning-panel button");
-      const automaticStatus = root.querySelector(".main-brain-learning-panel .status");
-      const automaticCount = root.querySelector(".main-brain-learning-panel p");
+      const automaticPanel = root.querySelector(".main-brain-learning-panel");
+      const automaticToggle = automaticPanel && automaticPanel.querySelector("button");
+      const automaticStatus = automaticPanel && automaticPanel.querySelector(".status");
+      const automaticCount = automaticPanel && automaticPanel.querySelector("p");
       check("runtime-automatic-learning-panel-renders-default-off",
         Boolean(automaticToggle && automaticStatus && automaticCount) &&
         automaticToggle.textContent === "स्वचालित सीखना चालू करें" &&
