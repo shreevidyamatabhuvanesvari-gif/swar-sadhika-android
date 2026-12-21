@@ -1842,12 +1842,22 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
     check("runtime-mount-renders-chat-form-and-input",
       Boolean(input && form && chat && root.querySelector(".main-brain-status-grid")));
     if (input && form && chat) {
+      const waitForUiIdle = async () => {
+        // UI listeners intentionally fire-and-forget async handlers; wait until
+        // their real submit handler has restored the submit control.
+        for (let attempt = 0; attempt < 200; attempt += 1) {
+          await Promise.resolve();
+          if (!root.querySelector(".main-brain-form button[type=submit]")?.disabled) return true;
+        }
+        return false;
+      };
       input.value = "नमस्कार";
       await form.dispatchEvent({
         type: "submit",
         target: form,
         preventDefault() {}
       });
+      await waitForUiIdle();
       check("runtime-ui-submit-traverses-reasoning-and-task-planner",
         chat.textContent.includes("नमस्कार") &&
         chat.children.some(node => node.classList.contains("brain") &&
@@ -1860,6 +1870,7 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         target: form,
         preventDefault() {}
       });
+      await waitForUiIdle();
       check("runtime-ui-status-request-dispatches-through-central-core",
         chat.textContent.includes("Main App Foundation: ready") &&
         controller.core.getStatus().moduleCount >= 4);
@@ -1870,6 +1881,7 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         target: form,
         preventDefault() {}
       });
+      await waitForUiIdle();
       check("runtime-ui-navigation-reaches-main-app-bridge",
         app.navigations.includes("jump-text") &&
         chat.textContent.includes("पाठ / TTS"));
@@ -1880,6 +1892,7 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         target: form,
         preventDefault() {}
       });
+      await waitForUiIdle();
       check("runtime-memory-search-remains-default-deny",
         chat.textContent.includes("स्मृति पढ़ने की अनुमति") &&
         controllerStatus.core.localOnly === true);
@@ -1890,6 +1903,7 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         target: form,
         preventDefault() {}
       });
+      await waitForUiIdle();
       check("runtime-unsupported-request-does-not-bypass-knowledge-permission",
         chat.textContent.includes("स्थानीय ज्ञान पढ़ने की अनुमति"));
     } else {
