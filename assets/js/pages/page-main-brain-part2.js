@@ -804,7 +804,7 @@ export async function mount(context) {
     ".main-brain-knowledge-form input,.main-brain-knowledge-form textarea,.main-brain-knowledge-form select{width:100%;min-width:0}",
     ".main-brain-knowledge-form textarea{min-height:90px}",
     ".main-brain-knowledge-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}",
-    "@media(max-width:460px){.main-brain-knowledge-grid{grid-template-columns:1fr}}
+    "@media(max-width:460px){.main-brain-knowledge-grid{grid-template-columns:1fr}}",
     "@media(max-width:460px){.main-brain-status-grid{grid-template-columns:1fr}}"
   ].join("\n");
   root.appendChild(style);
