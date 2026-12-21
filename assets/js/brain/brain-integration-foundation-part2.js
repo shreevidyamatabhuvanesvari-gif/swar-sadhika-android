@@ -81,7 +81,13 @@ function normalizeBrainEventName(eventName) {
 }
 
 function immutableSnapshot(value) {
-  return Object.freeze(cloneSafeJsonPart2(value));
+  const snapshot = cloneSafeJsonPart2(value);
+  const freezeNested = item => {
+    if (!item || typeof item !== "object" || Object.isFrozen(item)) return item;
+    Object.keys(item).forEach(key => freezeNested(item[key]));
+    return Object.freeze(item);
+  };
+  return freezeNested(snapshot);
 }
 
 export function createBrainAppFacadePart2(app) {
@@ -420,25 +426,45 @@ export function createBrainIntegrationPart2(options = {}) {
     return task;
   }
 
+  function unavailableDiagnostics() {
+    return immutableSnapshot({
+      version: BRAIN_INTEGRATION_VERSION_PART2,
+      state,
+      initialized: false,
+      disposed: state === "disposed",
+      localOnly: true,
+      lastError: lastError ? {
+        code: lastError.code || "INITIALIZATION_FAILED",
+        message: lastError.message || String(lastError)
+      } : null,
+      symbolicReasoning: "not-installed",
+      neuralModelRuntime: "not-installed",
+      autonomousExecution: "not-installed"
+    });
+  }
+
   async function diagnostics() {
-    if (state !== "ready" || !storage || !gate) {
-      return immutableSnapshot({
-        version: BRAIN_INTEGRATION_VERSION_PART2,
-        state,
-        initialized: false,
-        disposed: state === "disposed",
-        localOnly: true,
-        lastError: lastError ? {
-          code: lastError.code || "INITIALIZATION_FAILED",
-          message: lastError.message || String(lastError)
-        } : null,
-        symbolicReasoning: "not-installed",
-        neuralModelRuntime: "not-installed",
-        autonomousExecution: "not-installed"
-      });
+    if (state !== "ready" || !storage || !gate) return unavailableDiagnostics();
+
+    // Capture both dependencies before awaiting Storage. Disposal may run while
+    // diagnostics are pending; never read a null or already-disposed Gate after
+    // that await, and never report a stale "ready" snapshot.
+    const currentStorage = storage;
+    const currentGate = gate;
+    let storageInfo;
+    try {
+      storageInfo = await currentStorage.diagnostics();
+    } catch (error) {
+      if (state !== "ready" || storage !== currentStorage || gate !== currentGate) {
+        return unavailableDiagnostics();
+      }
+      throw error;
     }
 
-    const storageInfo = await storage.diagnostics();
+    if (state !== "ready" || storage !== currentStorage || gate !== currentGate) {
+      return unavailableDiagnostics();
+    }
+
     return immutableSnapshot({
       version: BRAIN_INTEGRATION_VERSION_PART2,
       state,
@@ -446,7 +472,7 @@ export function createBrainIntegrationPart2(options = {}) {
       disposed: false,
       localOnly: true,
       storage: storageInfo,
-      security: gate.diagnostics(),
+      security: currentGate.diagnostics(),
       memoryAccess: "capability-checked",
       rawStorageExposed: false,
       rawCapabilityGateExposed: false,
@@ -491,18 +517,33 @@ export function createBrainIntegrationPart2(options = {}) {
         try { await initializationPromise; } catch (_) {}
       }
 
-      if (gate) {
-        try { gate.dispose(); } catch (_) {}
-      }
-
-      if (storage) {
-        try { await storage.dispose(); }
-        finally { storage = null; }
-      }
-
+      const currentGate = gate;
+      const currentStorage = storage;
       gate = null;
+      storage = null;
       memoryFacade = null;
+      let cleanupError = null;
+
+      if (currentGate) {
+        try { currentGate.dispose(); }
+        catch (error) { cleanupError = error; }
+      }
+
+      if (currentStorage) {
+        try { await currentStorage.dispose(); }
+        catch (error) { if (!cleanupError) cleanupError = error; }
+      }
+
+      // The Integration is terminal even when a dependency reports a cleanup
+      // error. This prevents callers from retaining a half-disposed Foundation.
       state = "disposed";
+      if (cleanupError) {
+        throw new BrainIntegrationErrorPart2(
+          "Brain Foundation बंद हुआ, लेकिन एक dependency cleanup विफल हुआ।",
+          "INTEGRATION_DISPOSE_FAILED",
+          cleanupError
+        );
+      }
       return true;
     })();
 
@@ -682,6 +723,11 @@ export async function selfTest() {
       firstSnapshot.storage.durability === "volatile" &&
       firstSnapshot.symbolicReasoning === "not-installed" &&
       secondSnapshot.state === "ready");
+    check("diagnostic-snapshots-are-deeply-immutable",
+      Object.isFrozen(firstSnapshot) &&
+      Object.isFrozen(firstSnapshot.storage) &&
+      Object.isFrozen(firstSnapshot.security) &&
+      Object.isFrozen(firstSnapshot.security.grantedCapabilities));
 
     const memory = integration.getMemory();
     let readDenied = false;
@@ -771,6 +817,57 @@ export async function selfTest() {
     await visibleLifecycle.unmount();
     check("unmount-hides-visible-page-before-cleanup",
       hideOnUnmountOrder.join(",") === "mount,show,hide,unmount");
+
+    let releaseRaceDiagnostics;
+    let raceDiagnosticsStarted;
+    const raceStarted = new Promise(resolve => { raceDiagnosticsStarted = resolve; });
+    const raceStorage = createFakeStoragePart2();
+    const baseRaceDiagnostics = raceStorage.diagnostics.bind(raceStorage);
+    let raceDiagnosticsCalls = 0;
+    raceStorage.diagnostics = () => {
+      raceDiagnosticsCalls += 1;
+      if (raceDiagnosticsCalls === 2) {
+        const diagnosticResult = baseRaceDiagnostics();
+        raceDiagnosticsStarted();
+        return new Promise(resolve => {
+          releaseRaceDiagnostics = () => { diagnosticResult.then(resolve); };
+        });
+      }
+      return baseRaceDiagnostics();
+    };
+    const raceIntegration = createBrainIntegrationPart2({
+      app: fakeApp,
+      host: {},
+      storageFactory: async () => raceStorage
+    });
+    await raceIntegration.initialize();
+    const pendingDiagnostics = raceIntegration.diagnostics();
+    await raceStarted;
+    await raceIntegration.dispose();
+    releaseRaceDiagnostics();
+    const raceSnapshot = await pendingDiagnostics;
+    check("diagnostics-dispose-race-returns-terminal-snapshot",
+      raceSnapshot.state === "disposed" &&
+      raceSnapshot.initialized === false &&
+      raceSnapshot.disposed === true);
+
+    const cleanupFailureStorage = createFakeStoragePart2();
+    cleanupFailureStorage.dispose = async () => { throw new Error("cleanup-test-failure"); };
+    const cleanupFailureIntegration = createBrainIntegrationPart2({
+      app: fakeApp,
+      host: {},
+      storageFactory: async () => cleanupFailureStorage
+    });
+    await cleanupFailureIntegration.initialize();
+    let cleanupFailureReported = false;
+    try { await cleanupFailureIntegration.dispose(); }
+    catch (error) { cleanupFailureReported = error.code === "INTEGRATION_DISPOSE_FAILED"; }
+    const cleanupFailureStatus = await cleanupFailureIntegration.diagnostics();
+    check("dispose-cleanup-error-is-reported-after-terminal-close",
+      cleanupFailureReported &&
+      cleanupFailureStatus.state === "disposed" &&
+      cleanupFailureStatus.disposed === true &&
+      cleanupFailureStatus.initialized === false);
 
     const failedLifecycle = createSerializedLifecyclePart2({
       mount() { throw new Error("mount-failure"); }
