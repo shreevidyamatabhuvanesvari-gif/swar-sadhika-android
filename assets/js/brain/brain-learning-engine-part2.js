@@ -14,10 +14,13 @@ import { assertSafeBrainIdPart2, cloneSafeJsonPart2 } from "./brain-security-par
 export const BRAIN_LEARNING_VERSION_PART2 = "1.1.0";
 export const BRAIN_LEARNING_READER_ID_PART2 = "learning.reader";
 export const BRAIN_LEARNING_WRITER_ID_PART2 = "learning.proposer";
+export const BRAIN_LEARNING_OBSERVER_ID_PART2 = "learning.observer";
 
 const CANDIDATE_SCHEMA = "swar-sadhika.learning-candidate";
 const REVIEW_SCHEMA = "swar-sadhika.learning-review";
+const OBSERVATION_SCHEMA = "swar-sadhika.learning-observation";
 const MAX_RECORDS = 500;
+const MAX_AUTOMATIC_OBSERVATIONS = 200;
 const MAX_RESULTS = 100;
 const MAX_TITLE = 180;
 const MAX_REASON = 4000;
@@ -393,6 +396,13 @@ export function createBrainLearningEnginePart2(options = {}) {
   let sequence = 0;
   let readerRegistered = false;
   let writerRegistered = false;
+  let observerRegistered = false;
+  let automaticLearningEnabled = false;
+  let automaticObservationCount = 0;
+  let automaticLearningLastError = null;
+  const automaticUnsubscribers = [];
+  const automaticTaskStarts = new Map();
+  const automaticTaskIds = new Set();
   const approvals = new Map();
   const activeTasks = new Map();
 
@@ -437,12 +447,14 @@ export function createBrainLearningEnginePart2(options = {}) {
     // Track the task before Core emits its synchronous task-start event. A
     // listener may cancel or dispose this Engine from that event.
     activeTasks.set(taskId, completion);
+    if (moduleId === BRAIN_LEARNING_OBSERVER_ID_PART2) automaticTaskIds.add(taskId);
 
     let taskPromise;
     try {
       taskPromise = core.runTask(moduleId, { operation, ...input }, { id: taskId });
     } catch (error) {
       activeTasks.delete(taskId);
+      automaticTaskIds.delete(taskId);
       resolveCompletion();
       throw error;
     }
@@ -453,6 +465,7 @@ export function createBrainLearningEnginePart2(options = {}) {
       return result.output;
     } finally {
       activeTasks.delete(taskId);
+      automaticTaskIds.delete(taskId);
     }
   }
 
@@ -482,6 +495,15 @@ export function createBrainLearningEnginePart2(options = {}) {
         if (input.operation === "get") {
           assertSafeBrainIdPart2(input.candidateId, "Learning Candidate ID");
           return candidates.find(item => item.id === input.candidateId) || null;
+        }
+        if (input.operation === "observations") {
+          const observations = records
+            .filter(item => item && item.schema === OBSERVATION_SCHEMA)
+            .sort((a, b) => b.createdAt - a.createdAt);
+          return Object.freeze({
+            total: observations.length,
+            results: Object.freeze(observations.slice(0, input.limit || MAX_RESULTS))
+          });
         }
         if (input.operation === "list" || input.operation === "search") {
           let found = candidates;
@@ -579,6 +601,69 @@ export function createBrainLearningEnginePart2(options = {}) {
         fail("अज्ञात Learning Write Operation है।", "UNKNOWN_LEARNING_OPERATION");
       }
     }, value => { writerRegistered = value; });
+
+    registerOne({
+      id: BRAIN_LEARNING_OBSERVER_ID_PART2,
+      title: "Opt-in Local Task Outcome Experience Observer",
+      version: BRAIN_LEARNING_VERSION_PART2,
+      risk: "high",
+      capabilities: ["memory.read", "memory.write"],
+      execute: async ({ memory, input, signal }) => {
+        assertTaskActive(signal);
+        if (!memory) fail("Core ने Capability-checked Memory Facade उपलब्ध नहीं कराया।", "MEMORY_FACADE_REQUIRED");
+        if (!input || typeof input !== "object" || Array.isArray(input) ||
+            Object.keys(input).some(key => key !== "observation")) {
+          fail("Automatic Learning Observation Input अमान्य है।", "INVALID_LEARNING_OBSERVATION");
+        }
+        const observation = input.observation;
+        if (!observation || typeof observation !== "object" || Array.isArray(observation) ||
+            Object.keys(observation).some(key => ![
+              "event", "taskId", "moduleId", "outcome", "startedAt", "completedAt",
+              "durationMs", "errorCode"
+            ].includes(key)) ||
+            !["completed", "failed", "cancelled"].includes(observation.outcome) ||
+            typeof observation.taskId !== "string" ||
+            typeof observation.moduleId !== "string" ||
+            !Number.isFinite(observation.startedAt) ||
+            !Number.isFinite(observation.completedAt) ||
+            !Number.isFinite(observation.durationMs) ||
+            observation.durationMs < 0 ||
+            (observation.errorCode !== null &&
+              (typeof observation.errorCode !== "string" || observation.errorCode.length > 100))) {
+          fail("Automatic Learning Observation का schema अमान्य है।", "INVALID_LEARNING_OBSERVATION");
+        }
+        assertSafeBrainIdPart2(observation.taskId, "Observed Task ID");
+        assertSafeBrainIdPart2(observation.moduleId, "Observed Module ID");
+        return withLearningWriteLock(host, "automatic-observations", signal, async () => {
+          assertTaskActive(signal);
+          const records = await memory.listRecords({ limit: MAX_RECORDS });
+          assertTaskActive(signal);
+          const savedCount = records.filter(item => item && item.schema === OBSERVATION_SCHEMA).length;
+          if (savedCount >= MAX_AUTOMATIC_OBSERVATIONS) {
+            return Object.freeze({ stored: false, reason: "observation-limit-reached", total: savedCount });
+          }
+          const record = {
+            schema: OBSERVATION_SCHEMA,
+            id: makeId("learning-observation", host, ++sequence),
+            event: observation.event,
+            taskId: observation.taskId,
+            moduleId: observation.moduleId,
+            outcome: observation.outcome,
+            startedAt: observation.startedAt,
+            completedAt: observation.completedAt,
+            durationMs: observation.durationMs,
+            errorCode: observation.errorCode,
+            createdAt: Date.now(),
+            provenance: "explicit-opt-in-local-core-task-observation",
+            activation: "observation-only"
+          };
+          assertTaskActive(signal);
+          await memory.putRecord(record);
+          automaticObservationCount += 1;
+          return Object.freeze({ stored: true, id: record.id, total: savedCount + 1 });
+        });
+      }
+    }, value => { observerRegistered = value; });
   }
 
   async function initialize() {
@@ -603,6 +688,10 @@ export function createBrainLearningEnginePart2(options = {}) {
         state = "ready";
         return diagnostics();
       } catch (error) {
+        if (observerRegistered) {
+          try { core.unregisterModule(BRAIN_LEARNING_OBSERVER_ID_PART2); } catch (_) {}
+          observerRegistered = false;
+        }
         if (writerRegistered) {
           try { core.unregisterModule(BRAIN_LEARNING_WRITER_ID_PART2); } catch (_) {}
           writerRegistered = false;
@@ -668,6 +757,140 @@ export function createBrainLearningEnginePart2(options = {}) {
   async function getCandidate(candidateId) {
     assertSafeBrainIdPart2(candidateId, "Learning Candidate ID");
     return run(BRAIN_LEARNING_READER_ID_PART2, "get", { candidateId });
+  }
+
+  async function listAutomaticObservations(options = {}) {
+    assertReady();
+    if (!options || typeof options !== "object" || Array.isArray(options)) {
+      fail("Automatic Learning List विकल्प साधारण Object होने चाहिए।", "INVALID_OBSERVATION_OPTIONS");
+    }
+    const safe = cloneSafeJsonPart2(options);
+    if (Object.keys(safe).some(key => key !== "limit")) {
+      fail("Automatic Learning List में केवल limit स्वीकार्य है।", "INVALID_OBSERVATION_OPTIONS");
+    }
+    const limit = safe.limit === undefined ? MAX_RESULTS : safe.limit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_RESULTS) {
+      fail("Automatic Learning List limit 1 से 100 के बीच होना चाहिए।", "INVALID_LEARNING_LIMIT");
+    }
+    return run(BRAIN_LEARNING_READER_ID_PART2, "observations", { limit });
+  }
+
+  function isTrustedLearningGesture(event) {
+    return Boolean(EventConstructor && event instanceof EventConstructor &&
+      event.isTrusted === true && ["click", "pointerup", "keydown"].includes(event.type));
+  }
+
+  function isInternalLearningTask(moduleId) {
+    return typeof moduleId === "string" && moduleId.startsWith("learning.");
+  }
+
+  function recordAutomaticTaskStart(detail) {
+    if (!automaticLearningEnabled || !detail || typeof detail !== "object" ||
+        typeof detail.taskId !== "string" || typeof detail.moduleId !== "string" ||
+        isInternalLearningTask(detail.moduleId)) return;
+    try {
+      assertSafeBrainIdPart2(detail.taskId, "Observed Task ID");
+      assertSafeBrainIdPart2(detail.moduleId, "Observed Module ID");
+      const startedAt = Number.isFinite(detail.startedAt) ? detail.startedAt : Date.now();
+      automaticTaskStarts.set(detail.taskId, { moduleId: detail.moduleId, startedAt });
+      while (automaticTaskStarts.size > MAX_AUTOMATIC_OBSERVATIONS) {
+        automaticTaskStarts.delete(automaticTaskStarts.keys().next().value);
+      }
+    } catch (error) {
+      automaticLearningLastError = error && error.code || "INVALID_TASK_START_EVENT";
+    }
+  }
+
+  function enqueueAutomaticTaskOutcome(outcome, detail) {
+    if (!automaticLearningEnabled || !detail || typeof detail !== "object" ||
+        typeof detail.taskId !== "string" || typeof detail.moduleId !== "string" ||
+        isInternalLearningTask(detail.moduleId)) return;
+    try {
+      assertSafeBrainIdPart2(detail.taskId, "Observed Task ID");
+      assertSafeBrainIdPart2(detail.moduleId, "Observed Module ID");
+      const started = automaticTaskStarts.get(detail.taskId);
+      automaticTaskStarts.delete(detail.taskId);
+      const startedAt = Number.isFinite(detail.startedAt)
+        ? detail.startedAt
+        : started && started.startedAt;
+      const completedAt = Number.isFinite(detail.completedAt) ? detail.completedAt : Date.now();
+      const errorCode = detail.error && typeof detail.error.code === "string" &&
+        /^[a-z0-9._-]{1,100}$/i.test(detail.error.code)
+        ? detail.error.code
+        : null;
+      const observation = {
+        event: "brain:task-" + outcome,
+        taskId: detail.taskId,
+        moduleId: detail.moduleId,
+        outcome,
+        startedAt: Number.isFinite(startedAt) ? startedAt : completedAt,
+        completedAt,
+        durationMs: Number.isFinite(startedAt) ? Math.max(0, completedAt - startedAt) : 0,
+        errorCode
+      };
+      void run(BRAIN_LEARNING_OBSERVER_ID_PART2, "observe", { observation })
+        .catch(error => {
+          automaticLearningLastError = error && error.code || "AUTOMATIC_OBSERVATION_FAILED";
+        });
+    } catch (error) {
+      automaticLearningLastError = error && error.code || "INVALID_TASK_OUTCOME_EVENT";
+    }
+  }
+
+  async function enableAutomaticLearning(event) {
+    assertReady();
+    if (automaticLearningEnabled) return diagnostics();
+    if (!isTrustedLearningGesture(event)) {
+      fail("स्वचालित Learning चालू करने के लिए App में वास्तविक User Gesture आवश्यक है।",
+        "USER_GESTURE_REQUIRED");
+    }
+    if (!core.app || typeof core.app.on !== "function") {
+      fail("Central Core का Main App Event Bridge उपलब्ध नहीं है।", "CORE_EVENT_BRIDGE_REQUIRED");
+    }
+    const grant = await Promise.resolve(core.requestCapabilities(["memory.read", "memory.write"], event));
+    if (!Array.isArray(grant) ||
+        !grant.includes("memory.read") || !grant.includes("memory.write")) {
+      fail("स्वचालित Learning के लिए स्थानीय Memory Read/Write अनुमति आवश्यक है।", "CAPABILITY_DENIED");
+    }
+    const subscriptions = [];
+    try {
+      subscriptions.push(core.app.on("brain:task-started", detail => recordAutomaticTaskStart(detail)));
+      subscriptions.push(core.app.on("brain:task-completed", detail => enqueueAutomaticTaskOutcome("completed", detail)));
+      subscriptions.push(core.app.on("brain:task-failed", detail => enqueueAutomaticTaskOutcome("failed", detail)));
+      subscriptions.push(core.app.on("brain:task-cancelled", detail => enqueueAutomaticTaskOutcome("cancelled", detail)));
+      if (subscriptions.some(unsubscribe => typeof unsubscribe !== "function")) {
+        fail("Main App ने Automatic Learning Event Unsubscribe contract पूरा नहीं किया।",
+          "EVENT_UNSUBSCRIBE_UNAVAILABLE");
+      }
+      automaticUnsubscribers.push(...subscriptions);
+      automaticLearningEnabled = true;
+      automaticLearningLastError = null;
+      return diagnostics();
+    } catch (error) {
+      for (const unsubscribe of subscriptions) {
+        if (typeof unsubscribe === "function") {
+          try { unsubscribe(); } catch (_) {}
+        }
+      }
+      throw error;
+    }
+  }
+
+  async function disableAutomaticLearning() {
+    if (!automaticLearningEnabled && automaticUnsubscribers.length === 0) return diagnostics();
+    automaticLearningEnabled = false;
+    for (const unsubscribe of automaticUnsubscribers.splice(0)) {
+      try { unsubscribe(); } catch (_) {}
+    }
+    automaticTaskStarts.clear();
+    const pendingIds = [...automaticTaskIds];
+    for (const id of pendingIds) {
+      try { core.cancelTask(id, "automatic-learning-disabled"); } catch (_) {}
+    }
+    const pending = pendingIds.map(id => activeTasks.get(id)).filter(Boolean);
+    if (pending.length) await Promise.allSettled(pending);
+    automaticTaskIds.clear();
+    return diagnostics();
   }
 
   async function listCandidates(options = {}) {
@@ -752,8 +975,15 @@ export function createBrainLearningEnginePart2(options = {}) {
       maxExamples: MAX_EXAMPLES,
       registeredModules: Object.freeze({
         reader: readerRegistered,
-        proposer: writerRegistered
+        proposer: writerRegistered,
+        observer: observerRegistered
       }),
+      automaticExperienceLearning: automaticLearningEnabled ? "active" : "disabled",
+      automaticExperienceCapture: "local-core-task-outcomes-only",
+      automaticObservationCount,
+      automaticObservationLimit: MAX_AUTOMATIC_OBSERVATIONS,
+      automaticObservationLastError: automaticLearningLastError,
+      automaticRuleActivation: "approval-required",
       activeTaskCount: activeTasks.size,
       coreState: core.getStatus().state
     });
@@ -774,6 +1004,11 @@ export function createBrainLearningEnginePart2(options = {}) {
     // Abort tracked tasks synchronously before waiting for registration or
     // task-start microtasks to continue.
     const disposal = (async () => {
+      automaticLearningEnabled = false;
+      for (const unsubscribe of automaticUnsubscribers.splice(0)) {
+        try { unsubscribe(); } catch (_) {}
+      }
+      automaticTaskStarts.clear();
       approvals.clear();
       try {
         for (const [id] of pending) {
@@ -784,6 +1019,10 @@ export function createBrainLearningEnginePart2(options = {}) {
         }
         if (pending.length) {
           await Promise.allSettled(pending.map(([, completion]) => completion));
+        }
+        if (observerRegistered) {
+          try { core.unregisterModule(BRAIN_LEARNING_OBSERVER_ID_PART2); } catch (_) {}
+          observerRegistered = false;
         }
         if (writerRegistered) {
           try { core.unregisterModule(BRAIN_LEARNING_WRITER_ID_PART2); } catch (_) {}
@@ -809,6 +1048,9 @@ export function createBrainLearningEnginePart2(options = {}) {
     initialize,
     requestPermissions,
     issueWriteApproval,
+    enableAutomaticLearning,
+    disableAutomaticLearning,
+    listAutomaticObservations,
     proposeCandidate,
     reviewCandidate,
     getCandidate,
@@ -825,9 +1067,23 @@ function createLearningTestCore(options = {}) {
   const records = new Map();
   const grants = new Set();
   const tasks = new Map();
+  const listeners = new Map();
   const testHooks = { beforeListRecords: null };
   const hooks = options.hooks && typeof options.hooks === "object" ? options.hooks : {};
+  const app = {
+    on(name, callback) {
+      if (typeof callback !== "function") fail("invalid test event callback", "INVALID_EVENT_CALLBACK");
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name).add(callback);
+      return () => listeners.get(name)?.delete(callback);
+    },
+    emit(name, detail) {
+      for (const callback of [...(listeners.get(name) || [])]) callback(detail, null);
+      return true;
+    }
+  };
   return {
+    app,
     modules,
     records,
     grants,
@@ -931,8 +1187,13 @@ export async function selfTest() {
     check("learning-engine-requires-ready-central-core", notReadyRejected);
 
     await engine.initialize();
-    check("reader-and-proposer-registered-under-central-core",
-      engine.diagnostics().registeredModules.reader && engine.diagnostics().registeredModules.proposer);
+    check("reader-proposer-and-observer-registered-under-central-core",
+      engine.diagnostics().registeredModules.reader &&
+      engine.diagnostics().registeredModules.proposer &&
+      engine.diagnostics().registeredModules.observer);
+    check("automatic-experience-learning-is-opt-in-by-default",
+      engine.diagnostics().automaticExperienceLearning === "disabled" &&
+      engine.diagnostics().automaticRuleActivation === "approval-required");
 
     let registrationEngine = null;
     let registrationDisposePromise = null;
@@ -1157,6 +1418,67 @@ export async function selfTest() {
     const search = await engine.searchCandidates("intent", { kind: "neural-training" });
     check("candidate-search-filters-neural-datasets", search.results.length === 1 &&
       search.results[0].kind === "neural-training");
+
+    const autoCore = createLearningTestCore();
+    const autoEngine = createBrainLearningEnginePart2({ core: autoCore, host });
+    await autoEngine.initialize();
+    const automaticState = await autoEngine.enableAutomaticLearning(event);
+    check("automatic-learning-requires-explicit-memory-read-write-consent",
+      automaticState.automaticExperienceLearning === "active" &&
+      autoCore.grants.has("memory.read") && autoCore.grants.has("memory.write"));
+    const startedAt = Date.now() - 25;
+    autoCore.app.emit("brain:task-started", {
+      taskId: "observed-task-success",
+      moduleId: "main-brain.app-status",
+      startedAt
+    });
+    autoCore.app.emit("brain:task-completed", {
+      taskId: "observed-task-success",
+      moduleId: "main-brain.app-status",
+      startedAt,
+      completedAt: startedAt + 25
+    });
+    for (let index = 0; index < 12 && autoEngine.diagnostics().activeTaskCount; index += 1) {
+      await Promise.resolve();
+    }
+    const observations = await autoEngine.listAutomaticObservations({ limit: 10 });
+    const storedObservation = observations.results.find(item =>
+      item && item.schema === OBSERVATION_SCHEMA &&
+      item.taskId === "observed-task-success"
+    );
+    check("automatic-learning-persists-local-task-outcomes-without-chat-content",
+      Boolean(storedObservation) &&
+      storedObservation.outcome === "completed" &&
+      storedObservation.moduleId === "main-brain.app-status" &&
+      storedObservation.durationMs === 25 &&
+      !Object.prototype.hasOwnProperty.call(storedObservation, "prompt") &&
+      !Object.prototype.hasOwnProperty.call(storedObservation, "content"));
+    const countBeforeDisable = observations.total;
+    await autoEngine.disableAutomaticLearning();
+    check("automatic-learning-can-be-disabled-and-unsubscribes",
+      autoEngine.diagnostics().automaticExperienceLearning === "disabled");
+    autoCore.app.emit("brain:task-started", {
+      taskId: "observed-task-after-disable",
+      moduleId: "main-brain.app-status",
+      startedAt: Date.now()
+    });
+    autoCore.app.emit("brain:task-completed", {
+      taskId: "observed-task-after-disable",
+      moduleId: "main-brain.app-status",
+      startedAt: Date.now() - 1,
+      completedAt: Date.now()
+    });
+    for (let index = 0; index < 8 && autoEngine.diagnostics().activeTaskCount; index += 1) {
+      await Promise.resolve();
+    }
+    const afterDisable = await autoEngine.listAutomaticObservations({ limit: 10 });
+    check("disabled-automatic-learning-stops-future-observation-writes",
+      afterDisable.total === countBeforeDisable);
+    check("automatic-observation-never-activates-rules-or-model-weights",
+      autoEngine.diagnostics().automaticRuleActivation === "approval-required" &&
+      autoEngine.diagnostics().automaticModelWeightTraining === false &&
+      afterDisable.results.every(item => item.activation === "observation-only"));
+    await autoEngine.dispose();
 
     const diagnostics = engine.diagnostics();
     check("diagnostics-distinguish-learning-from-neural-weight-training",
