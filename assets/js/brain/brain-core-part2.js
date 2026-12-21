@@ -19,7 +19,7 @@ import {
   validateSkillManifestPart2
 } from "./brain-security-part2.js";
 
-export const BRAIN_CORE_VERSION_PART2 = "1.1.0";
+export const BRAIN_CORE_VERSION_PART2 = "1.2.0";
 
 const MANIFEST_SCHEMA = "swar-sadhika.brain.skill-registry";
 const MAX_TASK_ID_LENGTH = 96;
@@ -248,6 +248,7 @@ export function createBrainCorePart2(options = {}) {
   }
 
   function getGrantedCapabilities() {
+    assertReady();
     const security = integration.securityDiagnostics();
     return new Set(Array.isArray(security.grantedCapabilities) ? security.grantedCapabilities : []);
   }
@@ -439,12 +440,20 @@ export function createBrainCorePart2(options = {}) {
         reasoningEngineRegistered: false,
         reasoningEngineEnabled: false,
         reasoningEngineModuleId: null,
-        reasoningEngineVersion: null
+        reasoningEngineVersion: null,
+        taskPlanner: "not-installed",
+        taskPlannerRegistered: false,
+        taskPlannerEnabled: false,
+        taskPlannerModuleId: null,
+        taskPlannerVersion: null,
+        neuralModelRuntime: "not-installed",
+        autonomousExecution: "not-installed"
       });
     }
     let foundation = null;
     if (state === "ready") foundation = await integration.diagnostics();
     const reasoningEngine = getRegisteredModuleDiagnostics("brain.reasoning.analyze");
+    const taskPlanner = getRegisteredModuleDiagnostics("brain.task-planner");
     return Object.freeze({
       version: BRAIN_CORE_VERSION_PART2,
       state,
@@ -462,7 +471,11 @@ export function createBrainCorePart2(options = {}) {
       reasoningEngineEnabled: reasoningEngine.enabled,
       reasoningEngineModuleId: reasoningEngine.moduleId,
       reasoningEngineVersion: reasoningEngine.version,
-      taskPlanner: "not-installed",
+      taskPlanner: taskPlanner.state,
+      taskPlannerRegistered: taskPlanner.registered,
+      taskPlannerEnabled: taskPlanner.enabled,
+      taskPlannerModuleId: taskPlanner.moduleId,
+      taskPlannerVersion: taskPlanner.version,
       neuralModelRuntime: "not-installed",
       autonomousExecution: "not-installed",
       lastError
@@ -518,6 +531,7 @@ export function createBrainCorePart2(options = {}) {
     unregisterModule,
     listModules,
     requestCapabilities,
+    getGrantedCapabilities,
     runTask,
     cancelTask,
     cancelAllTasks,
@@ -641,9 +655,14 @@ export async function selfTest() {
     check("task-requires-explicit-module-capabilities", permissionDenied);
 
     const granted = core.requestCapabilities(["knowledge.read"], { type: "trusted-test-event" });
+    const grantedSnapshot = core.getGrantedCapabilities();
+    grantedSnapshot.add("selftest.snapshot-only");
     const knowledgeResult = await core.runTask("selftest.knowledge", { accepted: true });
     check("explicit-capability-request-enables-module",
       granted.includes("knowledge.read") && knowledgeResult.output.accepted === true);
+    check("public-granted-capabilities-api-returns-independent-snapshot",
+      grantedSnapshot.has("knowledge.read") &&
+      !core.getGrantedCapabilities().has("selftest.snapshot-only"));
 
     let unsafeOutputRejected = false;
     core.registerModule({
@@ -731,7 +750,12 @@ export async function selfTest() {
       status.reasoningEngineRegistered === false &&
       status.reasoningEngineEnabled === false &&
       status.taskPlanner === "not-installed" &&
+      status.taskPlannerRegistered === false &&
+      status.taskPlannerEnabled === false &&
+      status.taskPlannerModuleId === null &&
+      status.taskPlannerVersion === null &&
       status.neuralModelRuntime === "not-installed" &&
+      status.autonomousExecution === "not-installed" &&
       status.localOnly === true);
 
     core.registerModule({
@@ -773,6 +797,47 @@ export async function selfTest() {
       removedReasoning.reasoningEngine === "not-installed" &&
       removedReasoning.reasoningEngineRegistered === false &&
       removedReasoning.reasoningEngineModuleId === null);
+
+    core.registerModule({
+      id: "brain.task-planner",
+      title: "Task Planner Diagnostics Disabled Test",
+      version: "1.0.1",
+      risk: "medium",
+      enabled: false,
+      capabilities: [],
+      execute: async () => ({ ok: true })
+    });
+    const disabledPlanner = await core.diagnostics();
+    check("task-planner-diagnostics-detect-registered-disabled-engine",
+      disabledPlanner.taskPlanner === "disabled" &&
+      disabledPlanner.taskPlannerRegistered === true &&
+      disabledPlanner.taskPlannerEnabled === false &&
+      disabledPlanner.taskPlannerModuleId === "brain.task-planner" &&
+      disabledPlanner.taskPlannerVersion === "1.0.1");
+    core.unregisterModule("brain.task-planner");
+
+    core.registerModule({
+      id: "brain.task-planner",
+      title: "Task Planner Diagnostics Active Test",
+      version: "1.0.1",
+      risk: "medium",
+      enabled: true,
+      capabilities: [],
+      execute: async () => ({ ok: true })
+    });
+    const activePlanner = await core.diagnostics();
+    check("task-planner-diagnostics-detect-registered-enabled-engine",
+      activePlanner.taskPlanner === "ready" &&
+      activePlanner.taskPlannerRegistered === true &&
+      activePlanner.taskPlannerEnabled === true &&
+      activePlanner.taskPlannerModuleId === "brain.task-planner" &&
+      activePlanner.taskPlannerVersion === "1.0.1");
+    core.unregisterModule("brain.task-planner");
+    const removedPlanner = await core.diagnostics();
+    check("task-planner-diagnostics-return-to-not-installed-after-unregister",
+      removedPlanner.taskPlanner === "not-installed" &&
+      removedPlanner.taskPlannerRegistered === false &&
+      removedPlanner.taskPlannerModuleId === null);
 
     core.registerModule({
       id: "selftest.dispose-cancel",
