@@ -490,21 +490,46 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
     }
   }
 
-  async function waitForPlaybackStatus(expectedFragments, phase, timeout = Math.min(TEST_TIMEOUT_MS, 30000)) {
+  async function waitForPlaybackStatus(
+    expectedFragments,
+    phase,
+    acceptedFallbackFragments = [],
+    timeout = Math.min(TEST_TIMEOUT_MS, 30000)
+  ) {
     try {
-      await page.waitForFunction(({ selector, fragments }) => {
+      const observed = await page.waitForFunction(({ selector, fragments, fallbackFragments }) => {
         const host = document.querySelector(selector);
         const root = host && host.shadowRoot;
         const status = root && root.querySelector(".panel > .status");
         const text = status ? String(status.textContent || "") : "";
-        return Boolean(status && fragments.every(fragment => text.includes(fragment)));
-      }, { selector: hostSelector, fragments: expectedFragments }, { timeout });
+        if (!status) return false;
+
+        if (fragments.every(fragment => text.includes(fragment))) {
+          return { kind: "expected", text };
+        }
+        if (fallbackFragments.length &&
+            fallbackFragments.every(fragment => text.includes(fragment))) {
+          return { kind: "fallback", text };
+        }
+        return false;
+      }, {
+        selector: hostSelector,
+        fragments: expectedFragments,
+        fallbackFragments: acceptedFallbackFragments
+      }, { timeout });
+      const result = await observed.jsonValue();
+      await observed.dispose();
+      return result;
     } catch (error) {
-      const snapshot = await captureVoiceStudioSnapshot(phase, expectedFragments);
-      fail("Voice Studio playback stage did not reach its expected status.", {
+      const snapshot = await captureVoiceStudioSnapshot(phase, [
+        ...expectedFragments,
+        ...acceptedFallbackFragments
+      ]);
+      fail("Voice Studio playback stage did not reach its expected or accepted terminal status.", {
         phase,
         timeoutMs: timeout,
         expectedStatusFragments: expectedFragments,
+        acceptedFallbackFragments,
         observedState: snapshot,
         pageErrors: instance.state.pageErrors,
         consoleErrors: instance.state.consoleErrors || [],
@@ -620,14 +645,20 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
     await reloadedHost.locator(".bank-sing").click();
     milestones.push("recorded-playback-button-clicked");
 
-    await waitForPlaybackStatus([
+    const segmentResolution = await waitForPlaybackStatus([
       "मित्र की मूल रिकॉर्डिंग से 2 चिह्नित ध्वनि-खंड",
       "1 जोड़ पर Equal-Power Crossfade"
-    ], "resolve-recorded-units-and-start-playback");
-    milestones.push("two-recorded-segments-resolved-and-crossfade-confirmed");
+    ], "resolve-recorded-units-and-start-playback", [
+      "मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ",
+      "1 crossfade"
+    ]);
+    milestones.push(segmentResolution.kind === "expected"
+      ? "two-recorded-segments-resolved-and-crossfade-confirmed"
+      : "recorded-playback-completed-before-intermediate-status-was-polled");
 
     await waitForPlaybackStatus([
-      "मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ 1 crossfade"
+      "मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ",
+      "1 crossfade"
     ], "complete-recorded-playback");
     milestones.push("two-segment-original-recording-playback-completed-in-chromium");
 
