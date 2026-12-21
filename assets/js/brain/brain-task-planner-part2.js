@@ -360,6 +360,7 @@ function orderTasks(tasks, maxParallel) {
 
     const selected = ready.slice(0, maxParallel);
     const waveNumber = waves.length + 1;
+    const orderOffset = ordered.length;
     const waveTasks = selected.map((task, index) => {
       remaining.delete(task.id);
       completed.add(task.id);
@@ -377,7 +378,7 @@ function orderTasks(tasks, maxParallel) {
         verification: task.verification,
         estimatedBudgetMs: task.estimatedBudgetMs,
         state: "PLANNED",
-        order: ordered.length + index + 1,
+        order: orderOffset + index + 1,
         wave: waveNumber
       });
       ordered.push(planned);
@@ -817,6 +818,9 @@ export async function selfTest() {
     check("dependencies-are-scheduled-after-predecessors",
       taskById.get("task.prepare").wave < taskById.get("task.analyze").wave &&
       taskById.get("task.prepare").wave < taskById.get("task.index").wave);
+
+    check("task-order-is-contiguous-across-parallel-wave",
+      plan.tasks.map(task => task.order).join(",") === "1,2,3");
 
     check("independent-tasks-share-a-parallel-wave",
       plan.waves.some(wave => wave.taskIds.includes("task.analyze") === false &&
