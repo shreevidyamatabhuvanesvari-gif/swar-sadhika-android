@@ -1,6 +1,6 @@
 /* Swar-Sadhika Nano Brain — Local Knowledge Engine Part 2. Local, provenance-aware, append-only knowledge records; no network, remote code, model inference or automatic fact verification. */
 import {assertSafeBrainIdPart2,cloneSafeJsonPart2} from "./brain-security-part2.js";
-export const BRAIN_KNOWLEDGE_VERSION_PART2="1.2.1";
+export const BRAIN_KNOWLEDGE_VERSION_PART2="1.2.2";
 const RECORD_SCHEMA="swar-sadhika.knowledge-record",REVIEW_SCHEMA="swar-sadhika.knowledge-review",READER="knowledge.reader",WRITER="knowledge.proposer",REVIEWER="knowledge.reviewer",MAX_SCAN=500,MAX_RESULTS=100,MAX_CONTENT=32768,MAX_TITLE=180,MAX_TAGS=24,MAX_SOURCE=512,APPROVAL_TTL=60000,TYPES=new Set(["shloka","mantra","stotra","richa","sutra","grammar","pronunciation","concept","historical-claim","other"]),SOURCE_KINDS=new Set(["primary","secondary","oral-tradition","user-supplied","unknown"]),SECRET_KEYS=/(?:password|passwd|passphrase|secret|access.?token|refresh.?token|api.?key|private.?key|credential)/i;
 export class BrainKnowledgeErrorPart2 extends Error{constructor(message,code="BRAIN_KNOWLEDGE_ERROR",details=null,cause=null){super(message);this.name="BrainKnowledgeErrorPart2";this.code=code;if(details)this.details=details;if(cause)this.cause=cause;}}
 function fail(message,code,details=null,cause=null){throw new BrainKnowledgeErrorPart2(message,code,details,cause);}
@@ -84,7 +84,7 @@ function isValidPersistedReview(item){
     return true;
   }catch(_){return false;}
 }
-function decorateRecords(records){
+function decorateRecords(records,reviewIndexComplete=true){
   const reviews=new Map();
   for(const item of records){
     if(!isValidPersistedReview(item))continue;
@@ -102,7 +102,8 @@ function decorateRecords(records){
           reviewedAt:review.createdAt,
           note:review.note
         }):null,
-        status:review?review.decision:"proposed"
+        status:review?review.decision:(reviewIndexComplete?"proposed":"review-unresolved"),
+        reviewIndexComplete
       });
     });
 }
@@ -226,8 +227,10 @@ export function createBrainKnowledgeEnginePart2(options={}){
           if(!record||record.schema!==RECORD_SCHEMA)return null;
           const all=await memory.listRecords({limit:MAX_SCAN});
           assertTaskActive(signal);
-          return decorateRecords([record,...all.filter(item=>item?.schema===REVIEW_SCHEMA)])
-            .find(item=>item.id===record.id)||null;
+          return decorateRecords(
+            [record,...all.filter(item=>item?.schema===REVIEW_SCHEMA)],
+            all.length<MAX_SCAN
+          ).find(item=>item.id===record.id)||null;
         }
         if(input.operation==="list"||input.operation==="search"){
           const limit=normalizeResultLimit(input.limit);
@@ -237,24 +240,27 @@ export function createBrainKnowledgeEnginePart2(options={}){
           }
           const all=await memory.listRecords({limit:MAX_SCAN});
           assertTaskActive(signal);
-          const records=decorateRecords(all);
+          const reviewIndexComplete=all.length<MAX_SCAN;
+          const records=decorateRecords(all,reviewIndexComplete);
           if(input.operation==="list"){
             return{
               records:records.sort((a,b)=>b.createdAt-a.createdAt).slice(0,limit),
-              truncated:all.length>=MAX_SCAN
+              truncated:!reviewIndexComplete,
+              reviewIndexComplete
             };
           }
           const query=normalizeQuery(input.query);
           const tokens=tokenize(query);
           const results=records
-            .filter(record=>input.includeProposed===true||record.status==="accepted")
+            .filter(record=>record.status==="accepted"||
+              (input.includeProposed===true&&record.status==="proposed"))
             .map(record=>({record,score:scoreRecord(record,query,tokens)}))
             .filter(item=>item.score>0)
             .sort((a,b)=>b.score-a.score||
               b.record.importance-a.record.importance||
               b.record.createdAt-a.record.createdAt)
             .slice(0,limit);
-          return{results,truncated:all.length>=MAX_SCAN};
+          return{results,truncated:!reviewIndexComplete,reviewIndexComplete};
         }
         fail("अज्ञात Knowledge Read Operation है。","UNKNOWN_KNOWLEDGE_OPERATION");
       }
@@ -668,6 +674,50 @@ export async function selfTest(){
     const accepted=await engine.get(proposal.id);
     check("accepted-status-comes-from-review-record",
       accepted.status==="accepted"&&accepted.review.note==="स्रोत की जाँच की गई");
+
+    // When the bounded storage scan cannot see every review record, an
+    // apparently unreviewed proposal must not be misreported as proposed.
+    let boundedReviewSafe=false,boundedEngine=null;
+    try{
+      const boundedRecords=new Map();
+      const boundedCore=createTestCore({records:boundedRecords});
+      const boundedHost={Event:KnowledgeTestEventPart2,Date,Math,
+        crypto:{randomUUID:()=> "cccccccc-cccc-4ccc-8ccc-cccccccccccc"}};
+      boundedEngine=createBrainKnowledgeEnginePart2({core:boundedCore,host:boundedHost});
+      await boundedEngine.initialize();
+      boundedEngine.requestPermissions(new KnowledgeTestEventPart2("click"),{read:true});
+      const targetId="knowledge-bounded-review-target";
+      boundedRecords.set(targetId,{
+        schema:RECORD_SCHEMA,id:targetId,...normalizeKnowledgeInput(record),
+        status:"proposed",createdAt:1,updatedAt:1,
+        provenance:"user-approved-local-proposal"
+      });
+      for(let index=0;index<MAX_SCAN-1;index++){
+        const id="knowledge-bounded-fill-"+String(index).padStart(4,"0");
+        boundedRecords.set(id,{
+          schema:RECORD_SCHEMA,id,...normalizeKnowledgeInput(record),
+          status:"proposed",createdAt:2+index,updatedAt:2+index,
+          provenance:"user-approved-local-proposal"
+        });
+      }
+      boundedRecords.set("knowledge-bounded-review-record",{
+        schema:REVIEW_SCHEMA,id:"knowledge-bounded-review-record",
+        targetId,decision:"accepted",note:"review beyond bounded scan",
+        createdAt:MAX_SCAN+1,provenance:"user-approved-knowledge-review"
+      });
+      const unresolved=await boundedEngine.get(targetId);
+      const defaultResults=await boundedEngine.search("शिव ध्यान");
+      const proposedResults=await boundedEngine.search("शिव ध्यान",{includeProposed:true});
+      boundedReviewSafe=unresolved?.status==="review-unresolved"&&
+        unresolved.reviewIndexComplete===false&&
+        defaultResults.reviewIndexComplete===false&&
+        proposedResults.reviewIndexComplete===false&&
+        !proposedResults.results.some(item=>item.record.id===targetId);
+    }catch(_){boundedReviewSafe=false;}
+    finally{
+      if(boundedEngine)try{await boundedEngine.dispose();}catch(_){}
+    }
+    check("bounded-review-scan-never-claims-unverified-proposal-or-acceptance",boundedReviewSafe);
 
     const found=await engine.search("शिव ध्यान");
     check("search-ranks-reviewed-knowledge",
