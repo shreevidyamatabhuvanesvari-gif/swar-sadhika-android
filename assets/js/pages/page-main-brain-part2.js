@@ -16,10 +16,11 @@ import { BRAIN_REASONING_ENGINE_ID_PART2, createBrainReasoningEnginePart2 } from
 import { createBrainTaskPlannerPart2 } from "../brain/brain-task-planner-part2.js";
 import { createBrainLearningEnginePart2 } from "../brain/brain-learning-engine-part2.js";
 
-export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.1.0";
+export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.2.0";
 export const MAIN_BRAIN_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
 
 const CONTROLLER_KEY = "brain.main-controller.part2";
+const MAIN_BRAIN_RUNTIME_TEST_HOOK_PART2 = Symbol("main-brain-runtime-test-hooks");
 const MAX_INPUT_CHARS = 8000;
 const MAX_TURNS = 60;
 const MAX_EXPRESSION_CHARS = 120;
@@ -511,11 +512,18 @@ function createMainBrainControllerPart2(options = {}) {
   }
   const host = options.host || globalThis;
   const navigateApp = options.navigate || (route => options.app.navigate(route));
-  const integration = createBrainIntegrationPart2({
+  const integrationOptions = {
     app: options.app,
     host,
     allowVolatileFallback: false
-  });
+  };
+  // The private mount-test hook supplies an isolated in-memory store only to
+  // the integration self-test. Normal Page Loader mounts keep native storage.
+  if (typeof options.storageFactory === "function") {
+    integrationOptions.storageFactory = options.storageFactory;
+  }
+  if (typeof options.dbName === "string") integrationOptions.dbName = options.dbName;
+  const integration = createBrainIntegrationPart2(integrationOptions);
   const core = createBrainCorePart2({ integration, host });
   const memory = createBrainMemoryEnginePart2({ core, host });
   const knowledge = createBrainKnowledgeEnginePart2({ core, host });
@@ -924,11 +932,17 @@ export async function mount(context) {
   const root = context.root;
   const doc = context.document;
   const win = doc.defaultView || globalThis;
-  const controller = getOrCreateMainBrainControllerPart2({
+  const runtimeTestHooks = context[MAIN_BRAIN_RUNTIME_TEST_HOOK_PART2] || null;
+  const controllerOptions = {
     app: context.app,
     host: win,
     navigate: context.navigate
-  });
+  };
+  if (runtimeTestHooks && runtimeTestHooks.enabled === true &&
+      typeof runtimeTestHooks.storageFactory === "function") {
+    controllerOptions.storageFactory = runtimeTestHooks.storageFactory;
+  }
+  const controller = getOrCreateMainBrainControllerPart2(controllerOptions);
 
   let disposed = false;
   let busy = false;
@@ -1302,11 +1316,11 @@ export async function mount(context) {
   });
 }
 
-export function selfTest() {
+export async function selfTest() {
   const checks = [];
   const check = (id, passed, detail = "") => checks.push({ id, passed: Boolean(passed), ...(detail ? { detail } : {}) });
   try {
-    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.1.0");
+    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.2.0");
     check("central-reasoning-engine-contract-imported",
       typeof createBrainReasoningEnginePart2 === "function" &&
       BRAIN_REASONING_ENGINE_ID_PART2 === "brain.reasoning.analyze");
@@ -1425,6 +1439,19 @@ export function selfTest() {
     } catch (_) { untrustedPlannerOutputRejected = true; }
     check("page-rejects-planner-output-that-claims-execution-authority",
       untrustedPlannerOutputRejected);
+
+    try {
+      const runtime = await runMainBrainMountedRuntimeIntegrationTestPart2();
+      for (const item of runtime.checks) {
+        check(item.id, item.passed, item.detail || "");
+      }
+      check("mounted-runtime-integration-suite-passed",
+        runtime.status === "PASSED" && runtime.failed === 0,
+        runtime.passed + "/" + runtime.total + " runtime assertions passed.");
+    } catch (runtimeError) {
+      check("mounted-runtime-integration-suite-passed", false,
+        runtimeError && runtimeError.stack ? runtimeError.stack : String(runtimeError));
+    }
   } catch (error) {
     checks.push({ id: "self-test-unexpected-error", passed: false, detail: error && error.message || String(error) });
   }
@@ -1437,6 +1464,462 @@ export function selfTest() {
     passed,
     failed: checks.length - passed,
     skipped: Object.freeze([]),
+    checks: Object.freeze(checks.map(item => Object.freeze(item)))
+  });
+}
+
+
+/*
+ * Mounted runtime integration fixture.
+ *
+ * It executes the real exported mount(), controller, Core, Memory/Knowledge,
+ * Reasoning, Planner and Learning modules. Only the Page Loader bridge, DOM
+ * surface and persistence adapter are deterministic test doubles. No user
+ * data, production database, remote service or network connection is touched.
+ */
+function createMainBrainRuntimeTestStoragePart2() {
+  const records = new Map();
+  const metadata = new Map();
+  const events = [];
+  let disposed = false;
+  const assertActive = () => {
+    if (disposed) throw new Error("Runtime test storage is disposed.");
+  };
+  const storage = {
+    async getRecord(id) {
+      assertActive();
+      return records.get(String(id)) || null;
+    },
+    async putRecord(record) {
+      assertActive();
+      records.set(String(record.id), record);
+      return record;
+    },
+    async deleteRecord(id) {
+      assertActive();
+      return records.delete(String(id));
+    },
+    async listRecords(options = {}) {
+      assertActive();
+      const limit = Number.isInteger(options.limit) ? options.limit : 100;
+      return [...records.values()].slice(0, Math.max(0, limit));
+    },
+    async getMetadata(key) {
+      assertActive();
+      return metadata.has(String(key)) ? metadata.get(String(key)) : null;
+    },
+    async putMetadata(key, value) {
+      assertActive();
+      metadata.set(String(key), value);
+      return true;
+    },
+    async appendEvent(event) {
+      assertActive();
+      events.push(event);
+      return event;
+    },
+    async listEvents(options = {}) {
+      assertActive();
+      const limit = Number.isInteger(options.limit) ? options.limit : 100;
+      return events.slice(-Math.max(0, limit));
+    },
+    async diagnostics() {
+      assertActive();
+      return {
+        backend: "runtime-test-memory",
+        persistent: false,
+        durability: "test-only-volatile",
+        persistenceGranted: false,
+        persistenceSupported: false,
+        quotaWarning: false
+      };
+    },
+    async requestPersistentStorage() {
+      assertActive();
+      return false;
+    },
+    async exportBackup() {
+      assertActive();
+      return { format: "runtime-test-only", records: [...records.values()] };
+    },
+    async importBackup() {
+      assertActive();
+      return { imported: 0, testOnly: true };
+    },
+    async restoreBackup() {
+      assertActive();
+      return { restored: false, testOnly: true };
+    },
+    async dispose() {
+      disposed = true;
+      return true;
+    }
+  };
+  return {
+    storage,
+    storageFactory: async () => storage,
+    isDisposed: () => disposed
+  };
+}
+
+class MainBrainRuntimeTestClassListPart2 {
+  constructor(element) {
+    this.element = element;
+  }
+  toggle(name, force) {
+    const current = new Set(String(this.element.className || "").split(/\s+/u).filter(Boolean));
+    const enabled = force === undefined ? !current.has(name) : Boolean(force);
+    if (enabled) current.add(name);
+    else current.delete(name);
+    this.element._className = [...current].join(" ");
+    return enabled;
+  }
+  add(name) { this.toggle(name, true); }
+  remove(name) { this.toggle(name, false); }
+  contains(name) {
+    return String(this.element.className || "").split(/\s+/u).includes(name);
+  }
+}
+
+class MainBrainRuntimeTestElementPart2 {
+  constructor(tagName, ownerDocument) {
+    this.tagName = String(tagName || "div").toUpperCase();
+    this.ownerDocument = ownerDocument;
+    this.parentNode = null;
+    this.children = [];
+    this.attributes = new Map();
+    this.dataset = Object.create(null);
+    this.listeners = new Map();
+    this._text = "";
+    this._className = "";
+    this.classList = new MainBrainRuntimeTestClassListPart2(this);
+    this.value = "";
+    this.disabled = false;
+    this.hidden = false;
+    this.type = "";
+  }
+  set className(value) { this._className = String(value || ""); }
+  get className() { return this._className; }
+  set textContent(value) {
+    this.children.forEach(child => { child.parentNode = null; });
+    this.children = [];
+    this._text = String(value == null ? "" : value);
+  }
+  get textContent() {
+    return this._text + this.children.map(child => child.textContent).join("");
+  }
+  appendChild(child) {
+    if (!child || typeof child !== "object") throw new TypeError("DOM child must be an object.");
+    if (child.parentNode && typeof child.parentNode.removeChild === "function") {
+      child.parentNode.removeChild(child);
+    }
+    this._text = "";
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+  append(...nodes) {
+    for (const node of nodes) {
+      this.appendChild(typeof node === "string"
+        ? this.ownerDocument.createTextNode(node)
+        : node);
+    }
+  }
+  removeChild(child) {
+    const index = this.children.indexOf(child);
+    if (index < 0) throw new Error("Child is not attached to this test node.");
+    this.children.splice(index, 1);
+    child.parentNode = null;
+    return child;
+  }
+  replaceChildren(...nodes) {
+    this.children.forEach(child => { child.parentNode = null; });
+    this.children = [];
+    this._text = "";
+    this.append(...nodes);
+  }
+  remove() {
+    if (this.parentNode) this.parentNode.removeChild(this);
+  }
+  setAttribute(name, value) {
+    this.attributes.set(String(name), String(value));
+  }
+  getAttribute(name) {
+    return this.attributes.has(String(name)) ? this.attributes.get(String(name)) : null;
+  }
+  addEventListener(type, callback, options = {}) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type).add({ callback, once: Boolean(options && options.once) });
+  }
+  removeEventListener(type, callback) {
+    const entries = this.listeners.get(type);
+    if (!entries) return;
+    for (const entry of entries) {
+      if (entry.callback === callback) entries.delete(entry);
+    }
+  }
+  async dispatchEvent(event) {
+    const value = event || {};
+    if (!value.target) value.target = this;
+    const entries = [...(this.listeners.get(value.type) || [])];
+    const pending = [];
+    for (const entry of entries) {
+      pending.push(entry.callback.call(this, value));
+      if (entry.once) this.listeners.get(value.type).delete(entry);
+    }
+    await Promise.all(pending.map(item => Promise.resolve(item)));
+    return true;
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] || null;
+  }
+  querySelectorAll(selector) {
+    const found = [];
+    const matches = node => {
+      if (selector.startsWith(".")) return node.classList.contains(selector.slice(1));
+      if (selector === "button[data-route]") return node.tagName === "BUTTON" && Boolean(node.dataset.route);
+      return node.tagName.toLowerCase() === selector.toLowerCase();
+    };
+    const visit = node => {
+      for (const child of node.children) {
+        if (matches(child)) found.push(child);
+        visit(child);
+      }
+    };
+    visit(this);
+    return found;
+  }
+  contains(candidate) {
+    let current = candidate;
+    while (current) {
+      if (current === this) return true;
+      current = current.parentNode;
+    }
+    return false;
+  }
+  closest(selector) {
+    let current = this;
+    while (current) {
+      const matches = selector === "button[data-route]"
+        ? current.tagName === "BUTTON" && Boolean(current.dataset.route)
+        : selector.startsWith(".") && current.classList.contains(selector.slice(1));
+      if (matches) return current;
+      current = current.parentNode;
+    }
+    return null;
+  }
+  scrollIntoView() {}
+  focus() {}
+  requestSubmit() {
+    return this.dispatchEvent({
+      type: "submit",
+      target: this,
+      preventDefault() {}
+    });
+  }
+}
+
+function createMainBrainRuntimeTestDocumentPart2(host) {
+  const document = {
+    defaultView: host,
+    createElement(tagName) {
+      return new MainBrainRuntimeTestElementPart2(tagName, document);
+    },
+    createTextNode(text) {
+      const node = new MainBrainRuntimeTestElementPart2("#text", document);
+      node.textContent = text;
+      return node;
+    }
+  };
+  return document;
+}
+
+function createMainBrainRuntimeTestAppPart2() {
+  const shared = new Map();
+  const listeners = new Map();
+  const navigations = [];
+  const events = [];
+  const state = {
+    get(key) { return shared.get(key); },
+    set(key, value) { shared.set(key, value); return value; },
+    delete(key) { return shared.delete(key); }
+  };
+  return {
+    state,
+    navigations,
+    events,
+    emit(name, detail) {
+      events.push({ name, detail });
+      for (const callback of [...(listeners.get(name) || [])]) callback(detail);
+    },
+    on(name, callback) {
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name).add(callback);
+      return () => listeners.get(name).delete(callback);
+    },
+    async navigate(route) {
+      navigations.push(route);
+      return { route };
+    }
+  };
+}
+
+async function runMainBrainMountedRuntimeIntegrationTestPart2() {
+  const checks = [];
+  const check = (id, passed, detail = "") => {
+    checks.push({ id, passed: Boolean(passed), ...(detail ? { detail } : {}) });
+  };
+  const storageFixture = createMainBrainRuntimeTestStoragePart2();
+  const app = createMainBrainRuntimeTestAppPart2();
+  const hostListeners = new Map();
+  class RuntimeEvent {
+    constructor(type) { this.type = type; this.target = null; }
+  }
+  const host = Object.create(globalThis);
+  host.Event = RuntimeEvent;
+  host.window = { confirm: () => false };
+  host.addEventListener = (type, callback, options = {}) => {
+    if (!hostListeners.has(type)) hostListeners.set(type, new Set());
+    hostListeners.get(type).add({ callback, once: Boolean(options && options.once) });
+  };
+  host.removeEventListener = (type, callback) => {
+    const entries = hostListeners.get(type);
+    if (!entries) return;
+    for (const entry of entries) {
+      if (entry.callback === callback) entries.delete(entry);
+    }
+  };
+  host.dispatchEvent = async event => {
+    const entries = [...(hostListeners.get(event.type) || [])];
+    for (const entry of entries) {
+      entry.callback.call(host, event);
+      if (entry.once) hostListeners.get(event.type).delete(entry);
+    }
+    await Promise.resolve();
+    return true;
+  };
+
+  const document = createMainBrainRuntimeTestDocumentPart2(host);
+  const root = document.createElement("main");
+  const context = {
+    root,
+    document,
+    app,
+    navigate: route => app.navigate(route),
+    [MAIN_BRAIN_RUNTIME_TEST_HOOK_PART2]: {
+      enabled: true,
+      storageFactory: storageFixture.storageFactory
+    }
+  };
+  let mounted = null;
+  let controller = null;
+
+  try {
+    mounted = await mount(context);
+    controller = app.state.get(CONTROLLER_KEY) || null;
+    const controllerStatus = controller ? await controller.getStatus() : null;
+    check("runtime-mounted-page-creates-shared-controller",
+      Boolean(mounted && controller && mounted.getStatus().localOnly === true));
+    check("runtime-initializes-core-memory-knowledge-reasoning-planner-learning",
+      Boolean(controllerStatus && controllerStatus.state === "ready" &&
+        controllerStatus.core && controllerStatus.core.state === "ready" &&
+        controllerStatus.memory && controllerStatus.memory.state === "ready" &&
+        controllerStatus.knowledge && controllerStatus.knowledge.state === "ready" &&
+        controllerStatus.reasoning && controllerStatus.reasoning.state === "ready" &&
+        controllerStatus.planner && controllerStatus.planner.state === "ready" &&
+        controllerStatus.learning && controllerStatus.learning.state === "ready"));
+    check("runtime-uses-isolated-local-test-storage",
+      Boolean(controllerStatus && controllerStatus.foundation &&
+        controllerStatus.foundation.storage &&
+        controllerStatus.foundation.storage.backend === "runtime-test-memory" &&
+        controllerStatus.foundation.localOnly === true));
+    check("runtime-emits-main-brain-ready-event",
+      app.events.some(item => item.name === "brain:main-ready"));
+
+    const input = root.querySelector(".main-brain-input");
+    const form = root.querySelector(".main-brain-form");
+    const chat = root.querySelector(".main-brain-chat");
+    check("runtime-mount-renders-chat-form-and-input",
+      Boolean(input && form && chat && root.querySelector(".main-brain-status-grid")));
+    if (input && form && chat) {
+      input.value = "नमस्कार";
+      await form.dispatchEvent({
+        type: "submit",
+        target: form,
+        preventDefault() {}
+      });
+      check("runtime-ui-submit-traverses-reasoning-and-task-planner",
+        chat.textContent.includes("नमस्कार") &&
+        chat.children.some(node => node.classList.contains("brain") &&
+          node.textContent.length > 0) &&
+        controllerStatus.planner.planning !== "unavailable");
+
+      input.value = "ऐप की स्थिति जाँचिए";
+      await form.dispatchEvent({
+        type: "submit",
+        target: form,
+        preventDefault() {}
+      });
+      check("runtime-ui-status-request-dispatches-through-central-core",
+        chat.textContent.includes("Main App Foundation: ready") &&
+        controller.core.getStatus().moduleCount >= 4);
+
+      input.value = "TTS खोलें";
+      await form.dispatchEvent({
+        type: "submit",
+        target: form,
+        preventDefault() {}
+      });
+      check("runtime-ui-navigation-reaches-main-app-bridge",
+        app.navigations.includes("jump-text") &&
+        chat.textContent.includes("पाठ / TTS"));
+
+      input.value = "मेरी स्मृति खोजें";
+      await form.dispatchEvent({
+        type: "submit",
+        target: form,
+        preventDefault() {}
+      });
+      check("runtime-memory-search-remains-default-deny",
+        chat.textContent.includes("स्मृति पढ़ने की अनुमति") &&
+        controllerStatus.core.localOnly === true);
+
+      input.value = "मुझे क्वांटम फील्ड थ्योरी समझाइए";
+      await form.dispatchEvent({
+        type: "submit",
+        target: form,
+        preventDefault() {}
+      });
+      check("runtime-unsupported-request-does-not-bypass-knowledge-permission",
+        chat.textContent.includes("स्थानीय ज्ञान पढ़ने की अनुमति"));
+    } else {
+      check("runtime-ui-submit-traverses-reasoning-and-task-planner", false, "Chat form/input missing.");
+      check("runtime-ui-status-request-dispatches-through-central-core", false, "Chat form/input missing.");
+      check("runtime-ui-navigation-reaches-main-app-bridge", false, "Chat form/input missing.");
+      check("runtime-memory-search-remains-default-deny", false, "Chat form/input missing.");
+      check("runtime-unsupported-request-does-not-bypass-knowledge-permission", false, "Chat form/input missing.");
+    }
+  } catch (error) {
+    check("runtime-mounted-integration-executes-without-unexpected-error", false,
+      error && error.stack ? error.stack : String(error));
+  } finally {
+    if (mounted) {
+      try { await mounted.unmount(); } catch (_) {}
+    }
+    if (controller) {
+      try { await controller.dispose(); } catch (_) {}
+    }
+  }
+
+  check("runtime-disposes-controller-and-isolated-storage",
+    Boolean(controller && controller.getStatus().state === "disposed" &&
+      storageFixture.isDisposed() &&
+      app.state.get(CONTROLLER_KEY) === undefined));
+  return Object.freeze({
+    status: checks.every(item => item.passed) ? "PASSED" : "FAILED",
+    total: checks.length,
+    passed: checks.filter(item => item.passed).length,
+    failed: checks.filter(item => !item.passed).length,
     checks: Object.freeze(checks.map(item => Object.freeze(item)))
   });
 }
