@@ -2010,6 +2010,19 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         navigationChat.includes("पाठ / TTS"),
         "navigations=" + app.navigations.join(",") + "; chat tail=" + navigationChat);
 
+      input.value = "मेरी स्मृति खोजें";
+      await form.dispatchEvent({
+        type: "submit",
+        target: form,
+        preventDefault() {}
+      });
+      await waitForUiIdle();
+      const memoryBeforeConsent = chat.textContent.slice(-1800);
+      check("runtime-memory-search-remains-default-deny-before-learning-consent",
+        memoryBeforeConsent.includes("स्मृति पढ़ने की अनुमति") &&
+        !controller.integration.securityDiagnostics().grantedCapabilities.includes("memory.read"),
+        "chat tail=" + memoryBeforeConsent);
+
       const automaticPanel = root.querySelector(".main-brain-learning-panel");
       const automaticToggle = automaticPanel && automaticPanel.children[3] &&
         automaticPanel.children[3].children[0];
@@ -2066,8 +2079,9 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
       });
       await waitForUiIdle();
       const memoryChat = chat.textContent.slice(-1800);
-      check("runtime-memory-search-remains-default-deny",
-        memoryChat.includes("स्मृति पढ़ने की अनुमति") &&
+      check("runtime-memory-search-uses-explicit-grant-after-learning-consent",
+        !memoryChat.includes("स्मृति पढ़ने की अनुमति") &&
+        controller.integration.securityDiagnostics().grantedCapabilities.includes("memory.read") &&
         controllerStatus.core.localOnly === true,
         "chat tail=" + memoryChat);
 
