@@ -12,7 +12,7 @@ import { createCapabilityGatePart2, cloneSafeJsonPart2 } from "./brain-security-
 export const BRAIN_INTEGRATION_VERSION_PART2 = "1.2.0";
 
 // Keep this allowlist synchronized with the actual Main App PAGE_MODULES keys.
-const ROUTES = new Set(["index", "jump-text", "nano-brain", "nano-server", "avatar", "video"]);
+const ROUTES = new Set(["index", "diagnostics", "jump-text", "nano-brain", "nano-server", "avatar", "video", "main-brain"]);
 const BRAIN_EVENT_PATTERN = /^brain:[a-z0-9][a-z0-9:_-]{0,78}$/i;
 const REQUIRED_STORAGE_METHODS = Object.freeze([
   "getRecord",
@@ -617,6 +617,20 @@ export async function selfTest() {
       ttsRouteWorked = Boolean(navigation && navigation.route === "jump-text");
     } catch (_) {}
     check("main-app-tts-jump-text-route-available", ttsRouteWorked);
+
+    let diagnosticsRouteWorked = false;
+    try {
+      const navigation = await facade.navigate("diagnostics");
+      diagnosticsRouteWorked = Boolean(navigation && navigation.route === "diagnostics");
+    } catch (_) {}
+    check("main-app-diagnostics-route-available", diagnosticsRouteWorked);
+
+    let mainBrainRouteWorked = false;
+    try {
+      const navigation = await facade.navigate("main-brain");
+      mainBrainRouteWorked = Boolean(navigation && navigation.route === "main-brain");
+    } catch (_) {}
+    check("main-app-main-brain-route-available", mainBrainRouteWorked);
 
     let namespaceDenied = false;
     try { facade.emit("user:arbitrary", {}); }
