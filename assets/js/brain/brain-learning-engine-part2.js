@@ -432,18 +432,43 @@ export function createBrainLearningEnginePart2(options = {}) {
   async function run(moduleId, operation, input = {}) {
     assertReady();
     const taskId = makeId("learning-task", host, ++sequence);
-    const promise = core.runTask(moduleId, { operation, ...input }, { id: taskId });
-    activeTasks.set(taskId, promise);
+    let resolveCompletion;
+    const completion = new Promise(resolve => { resolveCompletion = resolve; });
+    // Track the task before Core emits its synchronous task-start event. A
+    // listener may cancel or dispose this Engine from that event.
+    activeTasks.set(taskId, completion);
+
+    let taskPromise;
     try {
-      const result = await promise;
+      taskPromise = core.runTask(moduleId, { operation, ...input }, { id: taskId });
+    } catch (error) {
+      activeTasks.delete(taskId);
+      resolveCompletion();
+      throw error;
+    }
+    Promise.resolve(taskPromise).then(resolveCompletion, resolveCompletion);
+
+    try {
+      const result = await taskPromise;
       return result.output;
     } finally {
       activeTasks.delete(taskId);
     }
   }
 
+  function registerOne(descriptor, markRegistered) {
+    if (state === "disposing" || state === "disposed") {
+      fail("Learning Engine बंद होने के दौरान Module Registration रोका गया।", "LEARNING_ENGINE_DISPOSED");
+    }
+    core.registerModule(descriptor);
+    markRegistered(true);
+    if (state === "disposing" || state === "disposed") {
+      fail("Learning Engine बंद होने के दौरान Module Registration रोका गया।", "LEARNING_ENGINE_DISPOSED");
+    }
+  }
+
   function registerModules() {
-    core.registerModule({
+    registerOne({
       id: BRAIN_LEARNING_READER_ID_PART2,
       title: "Local Learning Candidate Reader",
       version: BRAIN_LEARNING_VERSION_PART2,
@@ -475,10 +500,9 @@ export function createBrainLearningEnginePart2(options = {}) {
         }
         fail("अज्ञात Learning Read Operation है।", "UNKNOWN_LEARNING_OPERATION");
       }
-    });
-    readerRegistered = true;
+    }, value => { readerRegistered = value; });
 
-    core.registerModule({
+    registerOne({
       id: BRAIN_LEARNING_WRITER_ID_PART2,
       title: "User-Approved Local Learning Candidate Writer",
       version: BRAIN_LEARNING_VERSION_PART2,
@@ -554,8 +578,7 @@ export function createBrainLearningEnginePart2(options = {}) {
         }
         fail("अज्ञात Learning Write Operation है।", "UNKNOWN_LEARNING_OPERATION");
       }
-    });
-    writerRegistered = true;
+    }, value => { writerRegistered = value; });
   }
 
   async function initialize() {
@@ -565,10 +588,18 @@ export function createBrainLearningEnginePart2(options = {}) {
     if (state === "ready") return diagnostics();
     if (initializePromise) return initializePromise;
     state = "initializing";
-    initializePromise = (async () => {
+    const task = Promise.resolve().then(async () => {
       try {
-        if (core.getStatus()?.state !== "ready") fail("पहले Central Brain Core Initialize करना आवश्यक है।", "CORE_NOT_READY");
+        if (state === "disposing" || state === "disposed") {
+          fail("Learning Engine बंद होने के दौरान Initialize रोका गया।", "LEARNING_ENGINE_DISPOSED");
+        }
+        if (core.getStatus()?.state !== "ready") {
+          fail("पहले Central Brain Core Initialize करना आवश्यक है।", "CORE_NOT_READY");
+        }
         registerModules();
+        if (state === "disposing" || state === "disposed") {
+          fail("Learning Engine बंद होने के दौरान Initialize रोका गया।", "LEARNING_ENGINE_DISPOSED");
+        }
         state = "ready";
         return diagnostics();
       } catch (error) {
@@ -580,13 +611,15 @@ export function createBrainLearningEnginePart2(options = {}) {
           try { core.unregisterModule(BRAIN_LEARNING_READER_ID_PART2); } catch (_) {}
           readerRegistered = false;
         }
-        state = "failed";
+        if (state !== "disposing" && state !== "disposed") state = "failed";
         initializePromise = null;
         if (error instanceof BrainLearningErrorPart2) throw error;
         throw new BrainLearningErrorPart2("Learning Module Registration विफल हुआ।", "LEARNING_INIT_FAILED", null, error);
       }
-    })();
-    return initializePromise;
+    });
+    // Publish the Promise before registration emits synchronously to App listeners.
+    initializePromise = task;
+    return task;
   }
 
   function requestPermissions(event, options = {}) {
@@ -730,24 +763,44 @@ export function createBrainLearningEnginePart2(options = {}) {
     if (disposePromise) return disposePromise;
     if (state === "disposed") return Promise.resolve(false);
     state = "disposing";
-    disposePromise = (async () => {
+    const pendingInitialization = initializePromise;
+    const pending = [...activeTasks.entries()];
+    let resolveDispose;
+    let rejectDispose;
+    disposePromise = new Promise((resolve, reject) => {
+      resolveDispose = resolve;
+      rejectDispose = reject;
+    });
+    // Abort tracked tasks synchronously before waiting for registration or
+    // task-start microtasks to continue.
+    const disposal = (async () => {
       approvals.clear();
-      const pending = [...activeTasks.entries()];
-      for (const [id] of pending) {
-        try { core.cancelTask(id, "learning-engine-disposed"); } catch (_) {}
+      try {
+        for (const [id] of pending) {
+          try { core.cancelTask(id, "learning-engine-disposed"); } catch (_) {}
+        }
+        if (pendingInitialization) {
+          try { await pendingInitialization; } catch (_) {}
+        }
+        if (pending.length) {
+          await Promise.allSettled(pending.map(([, completion]) => completion));
+        }
+        if (writerRegistered) {
+          try { core.unregisterModule(BRAIN_LEARNING_WRITER_ID_PART2); } catch (_) {}
+          writerRegistered = false;
+        }
+        if (readerRegistered) {
+          try { core.unregisterModule(BRAIN_LEARNING_READER_ID_PART2); } catch (_) {}
+          readerRegistered = false;
+        }
+        return true;
+      } finally {
+        approvals.clear();
+        activeTasks.clear();
+        state = "disposed";
       }
-      if (pending.length) await Promise.allSettled(pending.map(([, promise]) => promise));
-      if (writerRegistered) {
-        try { core.unregisterModule(BRAIN_LEARNING_WRITER_ID_PART2); } catch (_) {}
-        writerRegistered = false;
-      }
-      if (readerRegistered) {
-        try { core.unregisterModule(BRAIN_LEARNING_READER_ID_PART2); } catch (_) {}
-        readerRegistered = false;
-      }
-      state = "disposed";
-      return true;
     })();
+    disposal.then(resolveDispose, rejectDispose);
     return disposePromise;
   }
 
@@ -767,12 +820,13 @@ export function createBrainLearningEnginePart2(options = {}) {
   });
 }
 
-function createLearningTestCore() {
+function createLearningTestCore(options = {}) {
   const modules = new Map();
   const records = new Map();
   const grants = new Set();
   const tasks = new Map();
   const testHooks = { beforeListRecords: null };
+  const hooks = options.hooks && typeof options.hooks === "object" ? options.hooks : {};
   return {
     modules,
     records,
@@ -782,6 +836,9 @@ function createLearningTestCore() {
     registerModule(descriptor) {
       if (modules.has(descriptor.id)) fail("duplicate test module", "DUPLICATE_MODULE");
       modules.set(descriptor.id, descriptor);
+      if (typeof hooks.afterRegisterModule === "function") {
+        hooks.afterRegisterModule({ moduleId: descriptor.id, descriptor });
+      }
       return { id: descriptor.id };
     },
     unregisterModule(id) { return modules.delete(id); },
@@ -803,6 +860,10 @@ function createLearningTestCore() {
       const controller = new AbortController();
       tasks.set(options.id, controller);
       try {
+        if (typeof hooks.onTaskStarted === "function") {
+          hooks.onTaskStarted({ taskId: options.id, moduleId, startedAt: Date.now() });
+        }
+        if (controller.signal.aborted) fail("test task cancelled before executor start", "TASK_ABORTED");
         const memory = {
           async getRecord(id) {
             return records.has(id) ? freezeSafe(records.get(id)) : null;
@@ -872,6 +933,30 @@ export async function selfTest() {
     await engine.initialize();
     check("reader-and-proposer-registered-under-central-core",
       engine.diagnostics().registeredModules.reader && engine.diagnostics().registeredModules.proposer);
+
+    let registrationEngine = null;
+    let registrationDisposePromise = null;
+    let registrationTriggered = false;
+    const registrationCore = createLearningTestCore({ hooks: {
+      afterRegisterModule() {
+        if (!registrationTriggered) {
+          registrationTriggered = true;
+          registrationDisposePromise = registrationEngine.dispose();
+        }
+      }
+    }});
+    registrationEngine = createBrainLearningEnginePart2({ core: registrationCore, host });
+    const registrationOutcome = await registrationEngine.initialize().then(
+      () => "ready",
+      error => error && error.code ? error.code : "failed"
+    );
+    if (registrationDisposePromise) await registrationDisposePromise;
+    check("dispose-during-module-registration-does-not-resurrect-learning-engine",
+      registrationTriggered &&
+      registrationOutcome === "LEARNING_ENGINE_DISPOSED" &&
+      registrationEngine.diagnostics().state === "disposed" &&
+      registrationCore.modules.size === 0);
+    await registrationEngine.dispose();
 
     let forgedGestureRejected = false;
     try { engine.issueWriteApproval({ type: "click", isTrusted: true }); }
@@ -998,6 +1083,40 @@ export async function selfTest() {
     );
     check("cancelled-write-is-stopped-after-pending-storage-read",
       cancellationCount === 1 && cancellationRejectedWrite && !cancelledCandidatePersisted);
+
+    let startEngine = null;
+    let startDisposePromise = null;
+    let startTriggered = false;
+    const startCore = createLearningTestCore({ hooks: {
+      onTaskStarted(detail) {
+        if (detail.moduleId === BRAIN_LEARNING_WRITER_ID_PART2 && !startTriggered) {
+          startTriggered = true;
+          startDisposePromise = startEngine.dispose();
+        }
+      }
+    }});
+    startEngine = createBrainLearningEnginePart2({ core: startCore, host });
+    await startEngine.initialize();
+    startEngine.requestPermissions(event, { read: false, write: true });
+    const startCandidateTitle = "Reentrant task-start disposal regression";
+    const startOutcome = await startEngine.proposeCandidate(
+      { ...experience, title: startCandidateTitle },
+      startEngine.issueWriteApproval(event)
+    ).then(
+      () => "completed",
+      error => error && error.code ? error.code : "failed"
+    );
+    if (startDisposePromise) await startDisposePromise;
+    const startCandidatePersisted = [...startCore.records.values()].some(
+      record => record && record.schema === CANDIDATE_SCHEMA && record.title === startCandidateTitle
+    );
+    check("dispose-during-synchronous-task-start-cancels-learning-write",
+      startTriggered &&
+      startOutcome === "TASK_ABORTED" &&
+      startEngine.diagnostics().state === "disposed" &&
+      startCore.modules.size === 0 &&
+      !startCandidatePersisted);
+    await startEngine.dispose();
 
     const reviewAttempts = await Promise.allSettled([
       engine.reviewCandidate(
