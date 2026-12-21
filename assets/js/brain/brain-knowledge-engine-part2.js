@@ -1,6 +1,6 @@
 /* Swar-Sadhika Nano Brain — Local Knowledge Engine Part 2. Local, provenance-aware, append-only knowledge records; no network, remote code, model inference or automatic fact verification. */
 import {assertSafeBrainIdPart2,cloneSafeJsonPart2} from "./brain-security-part2.js";
-export const BRAIN_KNOWLEDGE_VERSION_PART2="1.2.0";
+export const BRAIN_KNOWLEDGE_VERSION_PART2="1.2.1";
 const RECORD_SCHEMA="swar-sadhika.knowledge-record",REVIEW_SCHEMA="swar-sadhika.knowledge-review",READER="knowledge.reader",WRITER="knowledge.proposer",REVIEWER="knowledge.reviewer",MAX_SCAN=500,MAX_RESULTS=100,MAX_CONTENT=32768,MAX_TITLE=180,MAX_TAGS=24,MAX_SOURCE=512,APPROVAL_TTL=60000,TYPES=new Set(["shloka","mantra","stotra","richa","sutra","grammar","pronunciation","concept","historical-claim","other"]),SOURCE_KINDS=new Set(["primary","secondary","oral-tradition","user-supplied","unknown"]),SECRET_KEYS=/(?:password|passwd|passphrase|secret|access.?token|refresh.?token|api.?key|private.?key|credential)/i;
 export class BrainKnowledgeErrorPart2 extends Error{constructor(message,code="BRAIN_KNOWLEDGE_ERROR",details=null,cause=null){super(message);this.name="BrainKnowledgeErrorPart2";this.code=code;if(details)this.details=details;if(cause)this.cause=cause;}}
 function fail(message,code,details=null,cause=null){throw new BrainKnowledgeErrorPart2(message,code,details,cause);}
@@ -442,12 +442,22 @@ function dispose(){
   if(state==="disposed")return Promise.resolve(false);
   state="disposing";
   const pendingInitialization=initPromise;
-  disposePromise=(async()=>{
+  const pending=[...activeTasks.entries()];
+  let resolveDispose,rejectDispose;
+  disposePromise=new Promise((resolve,reject)=>{
+    resolveDispose=resolve;
+    rejectDispose=reject;
+  });
+  // Cancel active Core tasks synchronously, before awaiting initialization.
+  // Core queues module execution after brain:task-started; delaying this abort
+  // by even one microtask can allow a Reader/Writer to begin after disposal.
+  const disposal=(async()=>{
     approvals.clear();
     try{
+      for(const [id]of pending){
+        try{core.cancelTask(id,"knowledge-engine-disposed");}catch(_){}
+      }
       if(pendingInitialization){try{await pendingInitialization;}catch(_){}}
-      const pending=[...activeTasks.entries()];
-      for(const [id]of pending){try{core.cancelTask(id,"knowledge-engine-disposed");}catch(_){}}
       if(pending.length){
         await Promise.allSettled(pending.map(([,completion])=>completion));
       }
@@ -461,6 +471,7 @@ function dispose(){
       state="disposed";
     }
   })();
+  disposal.then(resolveDispose,rejectDispose);
   return disposePromise;
 }
 return Object.freeze({version:BRAIN_KNOWLEDGE_VERSION_PART2,initialize,requestPermissions,issueWriteApproval,propose,review,get,list,search,cancelActiveTasks,diagnostics,dispose});}
@@ -475,6 +486,9 @@ function createTestCore(options={}){
     registerModule(descriptor){
       if(modules.has(descriptor.id))fail("duplicate test module","DUPLICATE_MODULE");
       modules.set(descriptor.id,descriptor);
+      if(typeof hooks.afterRegisterModule==="function"){
+        hooks.afterRegisterModule({moduleId:descriptor.id,descriptor});
+      }
       return{id:descriptor.id};
     },
     unregisterModule:id=>modules.delete(id),
@@ -506,6 +520,14 @@ function createTestCore(options={}){
       const controller=new AbortController();
       controllers.set(opts.id,controller);
       try{
+        // Match the real Core contract: the task-start event is synchronous,
+        // while the executor begins only in the following microtask.
+        if(typeof hooks.onTaskStarted==="function"){
+          hooks.onTaskStarted({taskId:opts.id,moduleId:id,startedAt:Date.now()});
+        }
+        if(controller.signal.aborted){
+          fail("test task cancelled before executor start","TASK_ABORTED");
+        }
         const output=await module.execute({
           taskId:opts.id,
           module,
