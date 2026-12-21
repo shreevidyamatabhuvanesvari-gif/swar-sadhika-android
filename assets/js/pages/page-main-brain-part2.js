@@ -1842,14 +1842,15 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
     check("runtime-mount-renders-chat-form-and-input",
       Boolean(input && form && chat && root.querySelector(".main-brain-status-grid")));
     if (input && form && chat) {
+      const submitControl = form.querySelector("button");
       const waitForUiIdle = async () => {
         // UI listeners intentionally fire-and-forget async handlers; wait until
         // their real submit handler has restored the submit control.
-        for (let attempt = 0; attempt < 200; attempt += 1) {
-          await Promise.resolve();
-          if (!root.querySelector(".main-brain-form button[type=submit]")?.disabled) return true;
+        for (let attempt = 0; attempt < 100; attempt += 1) {
+          if (submitControl && !submitControl.disabled) return true;
+          await new Promise(resolve => setTimeout(resolve, 0));
         }
-        return false;
+        return Boolean(submitControl && !submitControl.disabled);
       };
       input.value = "नमस्कार";
       await form.dispatchEvent({
