@@ -18,10 +18,12 @@ import { selfTest as runBrainKnowledgeSelfTest } from "./brain-knowledge-engine-
 import { selfTest as runBrainLearningSelfTest } from "./brain-learning-engine-part2.js";
 import { selfTest as runBrainTaskPlannerSelfTest } from "./brain-task-planner-part2.js";
 import { createBrainReasoningEnginePart2, selfTest as runBrainReasoningSelfTest } from "./brain-reasoning-engine-part2.js";
+import { selfTest as runMediaLearningAdapterSelfTest } from "./brain-media-learning-adapter-part2.js";
+import { selfTest as runSpeechSingingAdapterSelfTest } from "./brain-speech-singing-adapter-part2.js";
 import { selfTest as runNanoBrainPageSelfTest } from "../pages/page-nano-brain-part2.js";
 import { selfTest as runMainBrainPageSelfTest } from "../pages/page-main-brain-part2.js";
 
-export const BRAIN_FOUNDATION_SELFTEST_VERSION_PART2 = "1.7.0";
+export const BRAIN_FOUNDATION_SELFTEST_VERSION_PART2 = "1.8.0";
 
 const SUITES = Object.freeze([
   Object.freeze({
@@ -68,6 +70,16 @@ const SUITES = Object.freeze([
     id: "brain-reasoning",
     name: "Central Brain Contextual Symbolic Reasoning Engine",
     run: runBrainReasoningSelfTest
+  }),
+  Object.freeze({
+    id: "media-learning-adapter",
+    name: "Local Media Learning Adapter",
+    run: runMediaLearningAdapterSelfTest
+  }),
+  Object.freeze({
+    id: "speech-singing-adapter",
+    name: "Local Speech and Singing Adapter",
+    run: runSpeechSingingAdapterSelfTest
   }),
   Object.freeze({
     id: "reasoning-core-integration",
@@ -273,7 +285,8 @@ function validateSuiteResult(result) {
 
   const malformed = result.checks.some(check =>
     !check || typeof check !== "object" ||
-    typeof check.id !== "string" ||
+    !(typeof check.id === "string" && check.id.trim() ||
+      typeof check.name === "string" && check.name.trim()) ||
     typeof check.passed !== "boolean"
   );
   if (malformed) {
@@ -347,7 +360,7 @@ async function runSuite(suite) {
     failed: result.failed,
     skipped: Object.freeze(skipped),
     checks: Object.freeze(result.checks.map(check => Object.freeze({
-      id: check.id,
+      id: typeof check.id === "string" ? check.id : check.name,
       passed: check.passed,
       ...(typeof check.message === "string" ? { message: check.message } : {})
     })))
