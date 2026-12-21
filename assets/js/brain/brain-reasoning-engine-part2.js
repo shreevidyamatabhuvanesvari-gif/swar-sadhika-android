@@ -882,6 +882,69 @@ export async function selfTest() {
       unresolved.decision.kind === "clarify" &&
       unresolved.decision.requiredSkill === null);
 
+    async function injectedDispatchRejected(injectedResult, expectedCode) {
+      let isolated = null;
+      try {
+        const injectedSymbolicEngine = {
+          initialize() { return { state: "ready" }; },
+          classify() { return { intent: "navigate", route: "jump-text" }; },
+          reason() { return injectedResult; },
+          diagnostics() {
+            return {
+              version: BRAIN_SYMBOLIC_REASONING_ENGINE_VERSION_PART2,
+              mode: BRAIN_SYMBOLIC_REASONING_ENGINE_MODE_PART2,
+              localOnly: true
+            };
+          },
+          async dispose() { return true; }
+        };
+        isolated = createBrainReasoningEnginePart2({
+          core: createTestCore(),
+          host: globalThis,
+          symbolicEngine: injectedSymbolicEngine
+        });
+        isolated.initialize();
+        const result = isolated.analyze("TTS खोलें");
+        return result.status === "failed" &&
+          result.decision.validation.valid === false &&
+          result.decision.validation.error.code === expectedCode &&
+          result.decision.requiredSkill === null;
+      } finally {
+        if (isolated) await isolated.dispose();
+      }
+    }
+
+    const forgedNavigation = {
+      schema: "swar-sadhika.brain-symbolic-reasoning-result",
+      schemaVersion: 1,
+      mode: BRAIN_SYMBOLIC_REASONING_ENGINE_MODE_PART2,
+      intent: "navigate",
+      status: "dispatch-required",
+      answer: "Navigation प्रस्ताव",
+      confidence: 1,
+      facts: [],
+      assumptions: [],
+      evidence: [],
+      requiredSkill: "main-brain.app-navigation",
+      skillInput: { route: "javascript:alert(1)" },
+      route: "javascript:alert(1)"
+    };
+    const forgedRouteRejected = await injectedDispatchRejected(
+      forgedNavigation, "INVALID_DISPATCH_ROUTE"
+    );
+    check("forged-symbolic-navigation-route-is-rejected", forgedRouteRejected);
+
+    const mismatchedSkillProposal = {
+      ...forgedNavigation,
+      requiredSkill: "main-brain.memory-search",
+      skillInput: { query: "स्थानीय स्मृति", limit: 5 },
+      route: "jump-text"
+    };
+    const mismatchedSkillRejected = await injectedDispatchRejected(
+      mismatchedSkillProposal, "DISPATCH_SKILL_NOT_ALLOWED"
+    );
+    check("intent-mismatched-core-skill-proposal-is-rejected", mismatchedSkillRejected);
+
     let invalidRoleRejected = false;
     try {
       engine.analyze({
