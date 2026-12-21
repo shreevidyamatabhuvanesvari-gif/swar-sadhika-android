@@ -555,7 +555,11 @@ export function createBrainLearningEnginePart2(options = {}) {
       fail("Learning Permission में केवल boolean read/write स्वीकार्य हैं।", "INVALID_PERMISSION_OPTIONS");
     }
     const requested = [];
-    if (safe.read !== false) requested.push("memory.read");
+    // The Learning Writer reads the current candidate set before proposing
+    // and reads the target candidate before recording a review. Therefore
+    // write permission necessarily depends on memory.read, even when a caller
+    // explicitly sets read:false.
+    if (safe.read !== false || safe.write === true) requested.push("memory.read");
     if (safe.write === true) requested.push("memory.write");
     if (!requested.length) fail("कम-से-कम एक Learning Permission चुनना आवश्यक है।", "EMPTY_PERMISSION_REQUEST");
     return core.requestCapabilities([...new Set(requested)], event);
@@ -856,7 +860,10 @@ export async function selfTest() {
     } catch (error) { credentialRejected = error.code === "SECRET_FIELD_REJECTED"; }
     check("credential-shaped-data-rejected", credentialRejected);
 
-    engine.requestPermissions(event, { read: true, write: true });
+    const writeOnlyRequest = engine.requestPermissions(event, { read: false, write: true });
+    check("learning-write-permission-includes-required-read-dependency",
+      writeOnlyRequest.includes("memory.read") && writeOnlyRequest.includes("memory.write"));
+
     const proposalApproval = engine.issueWriteApproval(event);
     const proposal = await engine.proposeCandidate(experience, proposalApproval);
     check("experience-candidate-is-persisted-as-proposed",
