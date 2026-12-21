@@ -1090,7 +1090,7 @@ export async function selfTest() {
       taskStartDisposeCore.records.size === 0);
     await taskStartDisposeEngine.dispose();
 
-    let cancellationEngine = null;
+    let concurrentEngineA = null;
     let concurrentEngineB = null;
     try {
       const sharedRecords = new Map();
