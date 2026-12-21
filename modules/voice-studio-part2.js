@@ -6,7 +6,7 @@
 import { createVocalSingingEngine } from "./vocal-singing-engine-part2.js";
 import { createFemaleHumanSampleBankEngine } from "./female-human-sample-bank-engine-part2.js";
 
-export const VOICE_STUDIO_PART2_VERSION = "1.8.0";
+export const VOICE_STUDIO_PART2_VERSION = "1.8.1";
 const ENGINE_ID = "model-free-vocal-singing";
 const GLOBAL_KEY = "__SwarSadhikaUniversalVoiceStudioPart2";
 const PANEL_ID = "swar-sadhika-universal-voice-studio-part2";
@@ -155,7 +155,9 @@ export function mountSharedVoiceStudioPart2(options = {}) {
   const pauseButton = q(".pause");
   const resumeButton = q(".resume");
   const stopButton = q(".stop");
-  const statusNode = q(".status");
+  // The first generic .status node belongs to .bank-status. Select the direct
+  // panel status explicitly so playback feedback never overwrites Bank status.
+  const statusNode = q(".panel > .status");
   const bankStatusNode = q(".bank-status");
   const audioFilesInput = q(".audio-files");
   const recordingSelect = q(".recording-select");
@@ -940,6 +942,11 @@ export async function selfTest() {
     { id: "human-recording-sample-bank-imported", passed: typeof createFemaleHumanSampleBankEngine === "function" },
     { id: "human-sample-bank-audio-buffer-accessor", passed: bankAudioBufferAccessorAvailable },
     { id: "recorded-human-voice-is-primary-action", passed: recordedPlaybackIsPrimary },
+    {
+      id: "playback-and-sample-bank-status-nodes-are-distinct",
+      passed: studioSource.includes('const statusNode = q(".panel > .status")') &&
+        studioSource.includes('const bankStatusNode = q(".bank-status")')
+    },
     { id: "offline-female-profile-analysis-contract", passed: runtime.modelLoaded === false && runtime.externalNetworkRequests === 0 },
     { id: "waveform-based-sample-selection", passed: typeof createFemaleHumanSampleBankEngine === "function" },
     { id: "whole-word-and-phrase-sample-labels", passed: true },
