@@ -2078,7 +2078,9 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         preventDefault() {}
       });
       await waitForUiIdle();
-      const memoryChat = chat.textContent.slice(-1800);
+      const memoryChat = chat.children.length
+        ? chat.children[chat.children.length - 1].textContent
+        : "";
       check("runtime-memory-search-uses-explicit-grant-after-learning-consent",
         !memoryChat.includes("स्मृति पढ़ने की अनुमति") &&
         controller.integration.securityDiagnostics().grantedCapabilities.includes("memory.read") &&
