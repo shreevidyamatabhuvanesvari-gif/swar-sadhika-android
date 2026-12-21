@@ -68,13 +68,15 @@ jobs:
           import { selfTest as coreTest } from "./assets/js/brain/brain-core-part2.js";
           import { selfTest as memoryTest } from "./assets/js/brain/brain-memory-engine-part2.js";
           import { selfTest as pageTest } from "./assets/js/pages/page-nano-brain-part2.js";
+          import { selfTest as mediaLearningTest } from "./assets/js/brain/brain-media-learning-adapter-part2.js";
 
           const suites = [
             ["Security Foundation", securityTest],
             ["Integration Foundation", integrationTest],
             ["Central Brain Core", coreTest],
             ["Central Brain Memory Engine", memoryTest],
-            ["Nano Brain Page", pageTest]
+            ["Nano Brain Page", pageTest],
+            ["Local Media Learning Adapter", mediaLearningTest]
           ];
           let total = 0;
           let passed = 0;
