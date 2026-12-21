@@ -452,6 +452,41 @@ export function createBrainCorePart2(options = {}) {
     }
     let foundation = null;
     if (state === "ready") foundation = await integration.diagnostics();
+
+    // Integration diagnostics is asynchronous. Core disposal can clear the
+    // module registry while that Promise is pending, so never call the public
+    // listModules() guard or publish a stale ready snapshot after the await.
+    if (state !== "ready") {
+      const reasoningEngine = getRegisteredModuleDiagnostics("brain.reasoning.analyze");
+      const taskPlanner = getRegisteredModuleDiagnostics("brain.task-planner");
+      return Object.freeze({
+        version: BRAIN_CORE_VERSION_PART2,
+        state,
+        initialized: false,
+        disposed: state === "disposed",
+        localOnly: true,
+        moduleCount: modules.size,
+        modules: Object.freeze([...modules.values()].map(moduleSummary)),
+        activeTaskCount: tasks.size,
+        activeTaskIds: Object.freeze([...tasks.keys()]),
+        foundationState: "unavailable",
+        storageBackend: "unavailable",
+        reasoningEngine: reasoningEngine.state,
+        reasoningEngineRegistered: reasoningEngine.registered,
+        reasoningEngineEnabled: reasoningEngine.enabled,
+        reasoningEngineModuleId: reasoningEngine.moduleId,
+        reasoningEngineVersion: reasoningEngine.version,
+        taskPlanner: taskPlanner.state,
+        taskPlannerRegistered: taskPlanner.registered,
+        taskPlannerEnabled: taskPlanner.enabled,
+        taskPlannerModuleId: taskPlanner.moduleId,
+        taskPlannerVersion: taskPlanner.version,
+        neuralModelRuntime: "not-installed",
+        autonomousExecution: "not-installed",
+        lastError
+      });
+    }
+
     const reasoningEngine = getRegisteredModuleDiagnostics("brain.reasoning.analyze");
     const taskPlanner = getRegisteredModuleDiagnostics("brain.task-planner");
     return Object.freeze({
@@ -925,6 +960,49 @@ export async function selfTest() {
     if (reentrantIntegration) {
       try { await reentrantIntegration.dispose(); } catch (_) {}
     }
+  }
+
+  // Diagnostics can be suspended in the Integration layer while Core
+  // disposal clears its registry. The pending snapshot must settle cleanly.
+  let releaseCoreDiagnostics = () => {};
+  let coreRaceIntegration = null;
+  let coreRace = null;
+  try {
+    coreRaceIntegration = createFakeIntegrationPart2();
+    const originalDiagnostics = coreRaceIntegration.diagnostics.bind(coreRaceIntegration);
+    let diagnosticsCalls = 0;
+    let diagnosticsStartedResolve;
+    const diagnosticsStarted = new Promise(resolve => { diagnosticsStartedResolve = resolve; });
+    coreRaceIntegration.diagnostics = () => {
+      diagnosticsCalls += 1;
+      if (diagnosticsCalls === 2) {
+        const result = originalDiagnostics();
+        diagnosticsStartedResolve();
+        return new Promise(resolve => {
+          releaseCoreDiagnostics = () => { result.then(resolve); };
+        });
+      }
+      return originalDiagnostics();
+    };
+    coreRace = createBrainCorePart2({ integration: coreRaceIntegration, host: globalThis });
+    await coreRace.initialize();
+    const pendingCoreDiagnostics = coreRace.diagnostics();
+    await diagnosticsStarted;
+    await coreRace.dispose();
+    releaseCoreDiagnostics();
+    const coreRaceSnapshot = await pendingCoreDiagnostics;
+    check("core-diagnostics-dispose-race-returns-terminal-snapshot",
+      coreRaceSnapshot.state === "disposed" &&
+      coreRaceSnapshot.initialized === false &&
+      coreRaceSnapshot.disposed === true &&
+      coreRaceSnapshot.moduleCount === 0 &&
+      coreRaceSnapshot.activeTaskCount === 0);
+  } catch (error) {
+    check("core-diagnostics-dispose-race-returns-terminal-snapshot", false,
+      error && error.message ? error.message : String(error));
+  } finally {
+    if (coreRace) { try { await coreRace.dispose(); } catch (_) {} }
+    if (coreRaceIntegration) { try { await coreRaceIntegration.dispose(); } catch (_) {} }
   }
 
   // A caller may dispose the Core while its Integration initialization is
