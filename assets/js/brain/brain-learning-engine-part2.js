@@ -11,13 +11,16 @@
 
 import { assertSafeBrainIdPart2, cloneSafeJsonPart2 } from "./brain-security-part2.js";
 
-export const BRAIN_LEARNING_VERSION_PART2 = "1.0.0";
+export const BRAIN_LEARNING_VERSION_PART2 = "1.2.0";
 export const BRAIN_LEARNING_READER_ID_PART2 = "learning.reader";
 export const BRAIN_LEARNING_WRITER_ID_PART2 = "learning.proposer";
+export const BRAIN_LEARNING_OBSERVER_ID_PART2 = "learning.observer";
 
 const CANDIDATE_SCHEMA = "swar-sadhika.learning-candidate";
 const REVIEW_SCHEMA = "swar-sadhika.learning-review";
+const OBSERVATION_SCHEMA = "swar-sadhika.learning-observation";
 const MAX_RECORDS = 500;
+const MAX_AUTOMATIC_OBSERVATIONS = 200;
 const MAX_RESULTS = 100;
 const MAX_TITLE = 180;
 const MAX_REASON = 4000;
@@ -29,6 +32,8 @@ const MAX_EXAMPLES = 256;
 const MAX_EXAMPLE_TEXT = 2048;
 const MAX_NOTE = 1200;
 const APPROVAL_TTL_MS = 60000;
+const LEARNING_WRITE_LOCK_PREFIX = "swar-sadhika.learning-write:";
+const LEARNING_WRITE_QUEUES = new Map();
 const SECRET_KEY_PATTERN = /(?:password|passwd|passphrase|secret|access.?token|refresh.?token|api.?key|private.?key|credential)/i;
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,95}$/i;
 const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -51,6 +56,40 @@ export class BrainLearningErrorPart2 extends Error {
 
 function fail(message, code, details = null, cause = null) {
   throw new BrainLearningErrorPart2(message, code, details, cause);
+}
+
+function assertTaskActive(signal) {
+  if (!signal || signal.aborted) {
+    fail("Learning Task रद्द हुआ।", "TASK_ABORTED");
+  }
+}
+
+async function withLearningWriteLock(host, key, signal, operation) {
+  const lockName = LEARNING_WRITE_LOCK_PREFIX + key;
+  const lockManager = host && host.navigator && host.navigator.locks;
+  if (lockManager && typeof lockManager.request === "function") {
+    return lockManager.request(lockName, { mode: "exclusive", signal }, async () => {
+      assertTaskActive(signal);
+      return operation();
+    });
+  }
+
+  const previous = LEARNING_WRITE_QUEUES.get(lockName) || Promise.resolve();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const queued = previous.catch(() => {}).then(() => gate);
+  LEARNING_WRITE_QUEUES.set(lockName, queued);
+  await previous.catch(() => {});
+
+  try {
+    assertTaskActive(signal);
+    return await operation();
+  } finally {
+    release();
+    if (LEARNING_WRITE_QUEUES.get(lockName) === queued) {
+      LEARNING_WRITE_QUEUES.delete(lockName);
+    }
+  }
 }
 
 function freezeSafe(value) {
@@ -357,6 +396,14 @@ export function createBrainLearningEnginePart2(options = {}) {
   let sequence = 0;
   let readerRegistered = false;
   let writerRegistered = false;
+  let observerRegistered = false;
+  let automaticLearningEnabled = false;
+  let automaticObservationCount = 0;
+  let automaticLearningLastError = null;
+  const automaticUnsubscribers = [];
+  const automaticTaskStarts = new Map();
+  const automaticTaskIds = new Set();
+  const automaticObservationPromises = new Set();
   const approvals = new Map();
   const activeTasks = new Map();
 
@@ -396,18 +443,46 @@ export function createBrainLearningEnginePart2(options = {}) {
   async function run(moduleId, operation, input = {}) {
     assertReady();
     const taskId = makeId("learning-task", host, ++sequence);
-    const promise = core.runTask(moduleId, { operation, ...input }, { id: taskId });
-    activeTasks.set(taskId, promise);
+    let resolveCompletion;
+    const completion = new Promise(resolve => { resolveCompletion = resolve; });
+    // Track the task before Core emits its synchronous task-start event. A
+    // listener may cancel or dispose this Engine from that event.
+    activeTasks.set(taskId, completion);
+    if (moduleId === BRAIN_LEARNING_OBSERVER_ID_PART2) automaticTaskIds.add(taskId);
+
+    let taskPromise;
     try {
-      const result = await promise;
+      taskPromise = core.runTask(moduleId, { operation, ...input }, { id: taskId });
+    } catch (error) {
+      activeTasks.delete(taskId);
+      automaticTaskIds.delete(taskId);
+      resolveCompletion();
+      throw error;
+    }
+    Promise.resolve(taskPromise).then(resolveCompletion, resolveCompletion);
+
+    try {
+      const result = await taskPromise;
       return result.output;
     } finally {
       activeTasks.delete(taskId);
+      automaticTaskIds.delete(taskId);
+    }
+  }
+
+  function registerOne(descriptor, markRegistered) {
+    if (state === "disposing" || state === "disposed") {
+      fail("Learning Engine बंद होने के दौरान Module Registration रोका गया।", "LEARNING_ENGINE_DISPOSED");
+    }
+    core.registerModule(descriptor);
+    markRegistered(true);
+    if (state === "disposing" || state === "disposed") {
+      fail("Learning Engine बंद होने के दौरान Module Registration रोका गया।", "LEARNING_ENGINE_DISPOSED");
     }
   }
 
   function registerModules() {
-    core.registerModule({
+    registerOne({
       id: BRAIN_LEARNING_READER_ID_PART2,
       title: "Local Learning Candidate Reader",
       version: BRAIN_LEARNING_VERSION_PART2,
@@ -421,6 +496,15 @@ export function createBrainLearningEnginePart2(options = {}) {
         if (input.operation === "get") {
           assertSafeBrainIdPart2(input.candidateId, "Learning Candidate ID");
           return candidates.find(item => item.id === input.candidateId) || null;
+        }
+        if (input.operation === "observations") {
+          const observations = records
+            .filter(item => item && item.schema === OBSERVATION_SCHEMA)
+            .sort((a, b) => b.createdAt - a.createdAt);
+          return Object.freeze({
+            total: observations.length,
+            results: Object.freeze(observations.slice(0, input.limit || MAX_RESULTS))
+          });
         }
         if (input.operation === "list" || input.operation === "search") {
           let found = candidates;
@@ -439,77 +523,149 @@ export function createBrainLearningEnginePart2(options = {}) {
         }
         fail("अज्ञात Learning Read Operation है।", "UNKNOWN_LEARNING_OPERATION");
       }
-    });
-    readerRegistered = true;
+    }, value => { readerRegistered = value; });
 
-    core.registerModule({
+    registerOne({
       id: BRAIN_LEARNING_WRITER_ID_PART2,
       title: "User-Approved Local Learning Candidate Writer",
       version: BRAIN_LEARNING_VERSION_PART2,
       risk: "high",
       capabilities: ["memory.read", "memory.write"],
       execute: async ({ memory, input, signal }) => {
-        if (signal.aborted) fail("Learning Write Task रद्द हुआ।", "TASK_ABORTED");
+        assertTaskActive(signal);
         if (!memory) fail("Core ने Capability-checked Memory Facade उपलब्ध नहीं कराया।", "MEMORY_FACADE_REQUIRED");
         consumeApproval(input.approvalId);
         if (input.operation === "propose") {
-          const all = await memory.listRecords({ limit: MAX_RECORDS });
-          const candidates = all.filter(item => item && item.schema === CANDIDATE_SCHEMA);
-          if (candidates.length >= MAX_RECORDS) fail("Learning Candidate storage सीमा पूरी हो गई।", "LEARNING_STORAGE_LIMIT");
           const normalized = normalizeCandidateInput(input.candidate);
-          const validation = validateCandidate(normalized);
-          if (validation.status !== "PASSED") {
-            fail("Learning Candidate की built-in validation विफल हुई।", "CANDIDATE_VALIDATION_FAILED", validation);
-          }
-          const now = Date.now();
-          const record = {
-            schema: CANDIDATE_SCHEMA,
-            id: makeId("learning-candidate", host, ++sequence),
-            ...normalized,
-            validation,
-            status: "proposed",
-            createdAt: now,
-            updatedAt: now,
-            provenance: "user-approved-local-learning-proposal",
-            activation: "not-activated"
-          };
-          await memory.putRecord(record);
-          return freezeSafe(record);
+          return withLearningWriteLock(host, "candidate-store", signal, async () => {
+            assertTaskActive(signal);
+            const all = await memory.listRecords({ limit: MAX_RECORDS });
+            assertTaskActive(signal);
+            const candidates = all.filter(item => item && item.schema === CANDIDATE_SCHEMA);
+            if (candidates.length >= MAX_RECORDS) fail("Learning Candidate storage सीमा पूरी हो गई।", "LEARNING_STORAGE_LIMIT");
+            const validation = validateCandidate(normalized);
+            if (validation.status !== "PASSED") {
+              fail("Learning Candidate की built-in validation विफल हुई।", "CANDIDATE_VALIDATION_FAILED", validation);
+            }
+            const now = Date.now();
+            const record = {
+              schema: CANDIDATE_SCHEMA,
+              id: makeId("learning-candidate", host, ++sequence),
+              ...normalized,
+              validation,
+              status: "proposed",
+              createdAt: now,
+              updatedAt: now,
+              provenance: "user-approved-local-learning-proposal",
+              activation: "not-activated"
+            };
+            assertTaskActive(signal);
+            await memory.putRecord(record);
+            return freezeSafe(record);
+          });
         }
         if (input.operation === "review") {
           assertSafeBrainIdPart2(input.candidateId, "Learning Candidate ID");
           if (input.decision !== "accepted" && input.decision !== "rejected") {
             fail("Review Decision accepted या rejected होना चाहिए।", "INVALID_REVIEW_DECISION");
           }
-          const all = await memory.listRecords({ limit: MAX_RECORDS });
-          const candidate = all.find(item => item && item.schema === CANDIDATE_SCHEMA && item.id === input.candidateId);
-          if (!candidate) fail("Review के लिए Learning Candidate नहीं मिला।", "LEARNING_CANDIDATE_NOT_FOUND");
-          if (!candidate.validation || candidate.validation.status !== "PASSED" ||
-              candidate.validation.failed !== 0) {
-            fail("Validation पास किए बिना Candidate को Review नहीं किया जा सकता।", "CANDIDATE_NOT_VALIDATED");
-          }
-          const reviews = all.filter(item => item && item.schema === REVIEW_SCHEMA &&
-            item.targetId === candidate.id);
-          if (reviews.length) fail("इस Candidate का Review पहले ही दर्ज है।", "LEARNING_ALREADY_REVIEWED");
-          const review = {
-            schema: REVIEW_SCHEMA,
-            id: makeId("learning-review", host, ++sequence),
-            targetId: candidate.id,
-            decision: input.decision,
-            note: input.note || "",
-            candidateVersion: candidate.afterVersion,
-            rollbackTarget: candidate.rollbackTarget,
-            createdAt: Date.now(),
-            provenance: "user-approved-learning-review",
-            activation: "not-activated"
-          };
-          await memory.putRecord(review);
-          return freezeSafe(review);
+          return withLearningWriteLock(host, "review:" + input.candidateId, signal, async () => {
+            assertTaskActive(signal);
+            const all = await memory.listRecords({ limit: MAX_RECORDS });
+            assertTaskActive(signal);
+            const candidate = all.find(item => item && item.schema === CANDIDATE_SCHEMA && item.id === input.candidateId);
+            if (!candidate) fail("Review के लिए Learning Candidate नहीं मिला।", "LEARNING_CANDIDATE_NOT_FOUND");
+            if (!candidate.validation || candidate.validation.status !== "PASSED" ||
+                candidate.validation.failed !== 0) {
+              fail("Validation पास किए बिना Candidate को Review नहीं किया जा सकता।", "CANDIDATE_NOT_VALIDATED");
+            }
+            const reviews = all.filter(item => item && item.schema === REVIEW_SCHEMA &&
+              item.targetId === candidate.id);
+            if (reviews.length) fail("इस Candidate का Review पहले ही दर्ज है।", "LEARNING_ALREADY_REVIEWED");
+            const review = {
+              schema: REVIEW_SCHEMA,
+              id: makeId("learning-review", host, ++sequence),
+              targetId: candidate.id,
+              decision: input.decision,
+              note: input.note || "",
+              candidateVersion: candidate.afterVersion,
+              rollbackTarget: candidate.rollbackTarget,
+              createdAt: Date.now(),
+              provenance: "user-approved-learning-review",
+              activation: "not-activated"
+            };
+            assertTaskActive(signal);
+            await memory.putRecord(review);
+            return freezeSafe(review);
+          });
         }
         fail("अज्ञात Learning Write Operation है।", "UNKNOWN_LEARNING_OPERATION");
       }
-    });
-    writerRegistered = true;
+    }, value => { writerRegistered = value; });
+
+    registerOne({
+      id: BRAIN_LEARNING_OBSERVER_ID_PART2,
+      title: "Opt-in Local Task Outcome Experience Observer",
+      version: BRAIN_LEARNING_VERSION_PART2,
+      risk: "high",
+      capabilities: ["memory.read", "memory.write"],
+      execute: async ({ memory, input, signal }) => {
+        assertTaskActive(signal);
+        if (!memory) fail("Core ने Capability-checked Memory Facade उपलब्ध नहीं कराया।", "MEMORY_FACADE_REQUIRED");
+        if (!input || typeof input !== "object" || Array.isArray(input) ||
+            input.operation !== "observe" ||
+            Object.keys(input).some(key => key !== "operation" && key !== "observation")) {
+          fail("Automatic Learning Observation Input अमान्य है।", "INVALID_LEARNING_OBSERVATION");
+        }
+        const observation = input.observation;
+        if (!observation || typeof observation !== "object" || Array.isArray(observation) ||
+            Object.keys(observation).some(key => ![
+              "event", "taskId", "moduleId", "outcome", "startedAt", "completedAt",
+              "durationMs", "errorCode"
+            ].includes(key)) ||
+            !["completed", "failed", "cancelled"].includes(observation.outcome) ||
+            typeof observation.taskId !== "string" ||
+            typeof observation.moduleId !== "string" ||
+            !Number.isFinite(observation.startedAt) ||
+            !Number.isFinite(observation.completedAt) ||
+            !Number.isFinite(observation.durationMs) ||
+            observation.durationMs < 0 ||
+            (observation.errorCode !== null &&
+              (typeof observation.errorCode !== "string" || observation.errorCode.length > 100))) {
+          fail("Automatic Learning Observation का schema अमान्य है।", "INVALID_LEARNING_OBSERVATION");
+        }
+        assertSafeBrainIdPart2(observation.taskId, "Observed Task ID");
+        assertSafeBrainIdPart2(observation.moduleId, "Observed Module ID");
+        return withLearningWriteLock(host, "automatic-observations", signal, async () => {
+          assertTaskActive(signal);
+          const records = await memory.listRecords({ limit: MAX_RECORDS });
+          assertTaskActive(signal);
+          const savedCount = records.filter(item => item && item.schema === OBSERVATION_SCHEMA).length;
+          if (savedCount >= MAX_AUTOMATIC_OBSERVATIONS) {
+            return Object.freeze({ stored: false, reason: "observation-limit-reached", total: savedCount });
+          }
+          const record = {
+            schema: OBSERVATION_SCHEMA,
+            id: makeId("learning-observation", host, ++sequence),
+            event: observation.event,
+            taskId: observation.taskId,
+            moduleId: observation.moduleId,
+            outcome: observation.outcome,
+            startedAt: observation.startedAt,
+            completedAt: observation.completedAt,
+            durationMs: observation.durationMs,
+            errorCode: observation.errorCode,
+            createdAt: Date.now(),
+            provenance: "explicit-opt-in-local-core-task-observation",
+            activation: "observation-only"
+          };
+          assertTaskActive(signal);
+          await memory.putRecord(record);
+          automaticObservationCount += 1;
+          return Object.freeze({ stored: true, id: record.id, total: savedCount + 1 });
+        });
+      }
+    }, value => { observerRegistered = value; });
   }
 
   async function initialize() {
@@ -519,13 +675,25 @@ export function createBrainLearningEnginePart2(options = {}) {
     if (state === "ready") return diagnostics();
     if (initializePromise) return initializePromise;
     state = "initializing";
-    initializePromise = (async () => {
+    const task = Promise.resolve().then(async () => {
       try {
-        if (core.getStatus()?.state !== "ready") fail("पहले Central Brain Core Initialize करना आवश्यक है।", "CORE_NOT_READY");
+        if (state === "disposing" || state === "disposed") {
+          fail("Learning Engine बंद होने के दौरान Initialize रोका गया।", "LEARNING_ENGINE_DISPOSED");
+        }
+        if (core.getStatus()?.state !== "ready") {
+          fail("पहले Central Brain Core Initialize करना आवश्यक है।", "CORE_NOT_READY");
+        }
         registerModules();
+        if (state === "disposing" || state === "disposed") {
+          fail("Learning Engine बंद होने के दौरान Initialize रोका गया।", "LEARNING_ENGINE_DISPOSED");
+        }
         state = "ready";
         return diagnostics();
       } catch (error) {
+        if (observerRegistered) {
+          try { core.unregisterModule(BRAIN_LEARNING_OBSERVER_ID_PART2); } catch (_) {}
+          observerRegistered = false;
+        }
         if (writerRegistered) {
           try { core.unregisterModule(BRAIN_LEARNING_WRITER_ID_PART2); } catch (_) {}
           writerRegistered = false;
@@ -534,13 +702,15 @@ export function createBrainLearningEnginePart2(options = {}) {
           try { core.unregisterModule(BRAIN_LEARNING_READER_ID_PART2); } catch (_) {}
           readerRegistered = false;
         }
-        state = "failed";
+        if (state !== "disposing" && state !== "disposed") state = "failed";
         initializePromise = null;
         if (error instanceof BrainLearningErrorPart2) throw error;
         throw new BrainLearningErrorPart2("Learning Module Registration विफल हुआ।", "LEARNING_INIT_FAILED", null, error);
       }
-    })();
-    return initializePromise;
+    });
+    // Publish the Promise before registration emits synchronously to App listeners.
+    initializePromise = task;
+    return task;
   }
 
   function requestPermissions(event, options = {}) {
@@ -555,7 +725,10 @@ export function createBrainLearningEnginePart2(options = {}) {
       fail("Learning Permission में केवल boolean read/write स्वीकार्य हैं।", "INVALID_PERMISSION_OPTIONS");
     }
     const requested = [];
-    if (safe.read !== false) requested.push("memory.read");
+    // The Learning Writer reads existing candidates before proposing and
+    // reads the target candidate before recording a review. A write grant
+    // therefore also requires the memory.read capability.
+    if (safe.read !== false || safe.write === true) requested.push("memory.read");
     if (safe.write === true) requested.push("memory.write");
     if (!requested.length) fail("कम-से-कम एक Learning Permission चुनना आवश्यक है।", "EMPTY_PERMISSION_REQUEST");
     return core.requestCapabilities([...new Set(requested)], event);
@@ -586,6 +759,155 @@ export function createBrainLearningEnginePart2(options = {}) {
   async function getCandidate(candidateId) {
     assertSafeBrainIdPart2(candidateId, "Learning Candidate ID");
     return run(BRAIN_LEARNING_READER_ID_PART2, "get", { candidateId });
+  }
+
+  async function flushAutomaticLearning() {
+    assertReady();
+    while (automaticObservationPromises.size) {
+      await Promise.allSettled([...automaticObservationPromises]);
+    }
+    return diagnostics();
+  }
+
+  async function listAutomaticObservations(options = {}) {
+    assertReady();
+    await flushAutomaticLearning();
+    if (!options || typeof options !== "object" || Array.isArray(options)) {
+      fail("Automatic Learning List विकल्प साधारण Object होने चाहिए।", "INVALID_OBSERVATION_OPTIONS");
+    }
+    const safe = cloneSafeJsonPart2(options);
+    if (Object.keys(safe).some(key => key !== "limit")) {
+      fail("Automatic Learning List में केवल limit स्वीकार्य है।", "INVALID_OBSERVATION_OPTIONS");
+    }
+    const limit = safe.limit === undefined ? MAX_RESULTS : safe.limit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_RESULTS) {
+      fail("Automatic Learning List limit 1 से 100 के बीच होना चाहिए।", "INVALID_LEARNING_LIMIT");
+    }
+    return run(BRAIN_LEARNING_READER_ID_PART2, "observations", { limit });
+  }
+
+  function isTrustedLearningGesture(event) {
+    return Boolean(EventConstructor && event instanceof EventConstructor &&
+      event.isTrusted === true && ["click", "pointerup", "keydown"].includes(event.type));
+  }
+
+  function isInternalLearningTask(moduleId) {
+    return typeof moduleId === "string" && moduleId.startsWith("learning.");
+  }
+
+  function recordAutomaticTaskStart(detail) {
+    if (!automaticLearningEnabled || !detail || typeof detail !== "object" ||
+        typeof detail.taskId !== "string" || typeof detail.moduleId !== "string" ||
+        isInternalLearningTask(detail.moduleId)) return;
+    try {
+      assertSafeBrainIdPart2(detail.taskId, "Observed Task ID");
+      assertSafeBrainIdPart2(detail.moduleId, "Observed Module ID");
+      const startedAt = Number.isFinite(detail.startedAt) ? detail.startedAt : Date.now();
+      automaticTaskStarts.set(detail.taskId, { moduleId: detail.moduleId, startedAt });
+      while (automaticTaskStarts.size > MAX_AUTOMATIC_OBSERVATIONS) {
+        automaticTaskStarts.delete(automaticTaskStarts.keys().next().value);
+      }
+    } catch (error) {
+      automaticLearningLastError = error && error.code || "INVALID_TASK_START_EVENT";
+    }
+  }
+
+  function enqueueAutomaticTaskOutcome(outcome, detail) {
+    if (!automaticLearningEnabled || !detail || typeof detail !== "object" ||
+        typeof detail.taskId !== "string" || typeof detail.moduleId !== "string" ||
+        isInternalLearningTask(detail.moduleId)) return;
+    try {
+      assertSafeBrainIdPart2(detail.taskId, "Observed Task ID");
+      assertSafeBrainIdPart2(detail.moduleId, "Observed Module ID");
+      const started = automaticTaskStarts.get(detail.taskId);
+      automaticTaskStarts.delete(detail.taskId);
+      const startedAt = Number.isFinite(detail.startedAt)
+        ? detail.startedAt
+        : started && started.startedAt;
+      const completedAt = Number.isFinite(detail.completedAt) ? detail.completedAt : Date.now();
+      const errorCode = detail.error && typeof detail.error.code === "string" &&
+        /^[a-z0-9._-]{1,100}$/i.test(detail.error.code)
+        ? detail.error.code
+        : null;
+      const observation = {
+        event: "brain:task-" + outcome,
+        taskId: detail.taskId,
+        moduleId: detail.moduleId,
+        outcome,
+        startedAt: Number.isFinite(startedAt) ? startedAt : completedAt,
+        completedAt,
+        durationMs: Number.isFinite(startedAt) ? Math.max(0, completedAt - startedAt) : 0,
+        errorCode
+      };
+      const observationPromise = run(
+        BRAIN_LEARNING_OBSERVER_ID_PART2, "observe", { observation }
+      );
+      automaticObservationPromises.add(observationPromise);
+      observationPromise
+        .catch(error => {
+          automaticLearningLastError = error && error.code || "AUTOMATIC_OBSERVATION_FAILED";
+        })
+        .finally(() => automaticObservationPromises.delete(observationPromise));
+    } catch (error) {
+      automaticLearningLastError = error && error.code || "INVALID_TASK_OUTCOME_EVENT";
+    }
+  }
+
+  async function enableAutomaticLearning(event) {
+    assertReady();
+    if (automaticLearningEnabled) return diagnostics();
+    if (!isTrustedLearningGesture(event)) {
+      fail("स्वचालित Learning चालू करने के लिए App में वास्तविक User Gesture आवश्यक है।",
+        "USER_GESTURE_REQUIRED");
+    }
+    if (!core.app || typeof core.app.on !== "function") {
+      fail("Central Core का Main App Event Bridge उपलब्ध नहीं है।", "CORE_EVENT_BRIDGE_REQUIRED");
+    }
+    const grant = await Promise.resolve(core.requestCapabilities(["memory.read", "memory.write"], event));
+    if (!Array.isArray(grant) ||
+        !grant.includes("memory.read") || !grant.includes("memory.write")) {
+      fail("स्वचालित Learning के लिए स्थानीय Memory Read/Write अनुमति आवश्यक है।", "CAPABILITY_DENIED");
+    }
+    const subscriptions = [];
+    try {
+      subscriptions.push(core.app.on("brain:task-started", detail => recordAutomaticTaskStart(detail)));
+      subscriptions.push(core.app.on("brain:task-completed", detail => enqueueAutomaticTaskOutcome("completed", detail)));
+      subscriptions.push(core.app.on("brain:task-failed", detail => enqueueAutomaticTaskOutcome("failed", detail)));
+      subscriptions.push(core.app.on("brain:task-cancelled", detail => enqueueAutomaticTaskOutcome("cancelled", detail)));
+      if (subscriptions.some(unsubscribe => typeof unsubscribe !== "function")) {
+        fail("Main App ने Automatic Learning Event Unsubscribe contract पूरा नहीं किया।",
+          "EVENT_UNSUBSCRIBE_UNAVAILABLE");
+      }
+      automaticUnsubscribers.push(...subscriptions);
+      automaticLearningEnabled = true;
+      automaticLearningLastError = null;
+      return diagnostics();
+    } catch (error) {
+      for (const unsubscribe of subscriptions) {
+        if (typeof unsubscribe === "function") {
+          try { unsubscribe(); } catch (_) {}
+        }
+      }
+      throw error;
+    }
+  }
+
+  async function disableAutomaticLearning() {
+    if (!automaticLearningEnabled && automaticUnsubscribers.length === 0) return diagnostics();
+    automaticLearningEnabled = false;
+    for (const unsubscribe of automaticUnsubscribers.splice(0)) {
+      try { unsubscribe(); } catch (_) {}
+    }
+    automaticTaskStarts.clear();
+    const pendingIds = [...automaticTaskIds];
+    for (const id of pendingIds) {
+      try { core.cancelTask(id, "automatic-learning-disabled"); } catch (_) {}
+    }
+    const pending = pendingIds.map(id => activeTasks.get(id)).filter(Boolean);
+    if (pending.length) await Promise.allSettled(pending);
+    await flushAutomaticLearning();
+    automaticTaskIds.clear();
+    return diagnostics();
   }
 
   async function listCandidates(options = {}) {
@@ -670,8 +992,16 @@ export function createBrainLearningEnginePart2(options = {}) {
       maxExamples: MAX_EXAMPLES,
       registeredModules: Object.freeze({
         reader: readerRegistered,
-        proposer: writerRegistered
+        proposer: writerRegistered,
+        observer: observerRegistered
       }),
+      automaticExperienceLearning: automaticLearningEnabled ? "active" : "disabled",
+      automaticExperienceCapture: "local-core-task-outcomes-only",
+      automaticObservationCount,
+      automaticObservationLimit: MAX_AUTOMATIC_OBSERVATIONS,
+      automaticObservationLastError: automaticLearningLastError,
+      automaticPendingObservationCount: automaticObservationPromises.size,
+      automaticRuleActivation: "approval-required",
       activeTaskCount: activeTasks.size,
       coreState: core.getStatus().state
     });
@@ -681,24 +1011,53 @@ export function createBrainLearningEnginePart2(options = {}) {
     if (disposePromise) return disposePromise;
     if (state === "disposed") return Promise.resolve(false);
     state = "disposing";
-    disposePromise = (async () => {
+    const pendingInitialization = initializePromise;
+    const pending = [...activeTasks.entries()];
+    let resolveDispose;
+    let rejectDispose;
+    disposePromise = new Promise((resolve, reject) => {
+      resolveDispose = resolve;
+      rejectDispose = reject;
+    });
+    // Abort tracked tasks synchronously before waiting for registration or
+    // task-start microtasks to continue.
+    const disposal = (async () => {
+      automaticLearningEnabled = false;
+      for (const unsubscribe of automaticUnsubscribers.splice(0)) {
+        try { unsubscribe(); } catch (_) {}
+      }
+      automaticTaskStarts.clear();
       approvals.clear();
-      const pending = [...activeTasks.entries()];
-      for (const [id] of pending) {
-        try { core.cancelTask(id, "learning-engine-disposed"); } catch (_) {}
+      try {
+        for (const [id] of pending) {
+          try { core.cancelTask(id, "learning-engine-disposed"); } catch (_) {}
+        }
+        if (pendingInitialization) {
+          try { await pendingInitialization; } catch (_) {}
+        }
+        if (pending.length) {
+          await Promise.allSettled(pending.map(([, completion]) => completion));
+        }
+        if (observerRegistered) {
+          try { core.unregisterModule(BRAIN_LEARNING_OBSERVER_ID_PART2); } catch (_) {}
+          observerRegistered = false;
+        }
+        if (writerRegistered) {
+          try { core.unregisterModule(BRAIN_LEARNING_WRITER_ID_PART2); } catch (_) {}
+          writerRegistered = false;
+        }
+        if (readerRegistered) {
+          try { core.unregisterModule(BRAIN_LEARNING_READER_ID_PART2); } catch (_) {}
+          readerRegistered = false;
+        }
+        return true;
+      } finally {
+        approvals.clear();
+        activeTasks.clear();
+        state = "disposed";
       }
-      if (pending.length) await Promise.allSettled(pending.map(([, promise]) => promise));
-      if (writerRegistered) {
-        try { core.unregisterModule(BRAIN_LEARNING_WRITER_ID_PART2); } catch (_) {}
-        writerRegistered = false;
-      }
-      if (readerRegistered) {
-        try { core.unregisterModule(BRAIN_LEARNING_READER_ID_PART2); } catch (_) {}
-        readerRegistered = false;
-      }
-      state = "disposed";
-      return true;
     })();
+    disposal.then(resolveDispose, rejectDispose);
     return disposePromise;
   }
 
@@ -707,6 +1066,10 @@ export function createBrainLearningEnginePart2(options = {}) {
     initialize,
     requestPermissions,
     issueWriteApproval,
+    enableAutomaticLearning,
+    disableAutomaticLearning,
+    flushAutomaticLearning,
+    listAutomaticObservations,
     proposeCandidate,
     reviewCandidate,
     getCandidate,
@@ -718,17 +1081,39 @@ export function createBrainLearningEnginePart2(options = {}) {
   });
 }
 
-function createLearningTestCore() {
+function createLearningTestCore(options = {}) {
   const modules = new Map();
   const records = new Map();
   const grants = new Set();
+  const tasks = new Map();
+  const listeners = new Map();
+  const testHooks = { beforeListRecords: null };
+  const hooks = options.hooks && typeof options.hooks === "object" ? options.hooks : {};
+  const app = {
+    on(name, callback) {
+      if (typeof callback !== "function") fail("invalid test event callback", "INVALID_EVENT_CALLBACK");
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name).add(callback);
+      return () => listeners.get(name)?.delete(callback);
+    },
+    emit(name, detail) {
+      for (const callback of [...(listeners.get(name) || [])]) callback(detail, null);
+      return true;
+    }
+  };
   return {
+    app,
     modules,
     records,
+    grants,
+    testHooks,
     getStatus: () => ({ state: "ready" }),
     registerModule(descriptor) {
       if (modules.has(descriptor.id)) fail("duplicate test module", "DUPLICATE_MODULE");
       modules.set(descriptor.id, descriptor);
+      if (typeof hooks.afterRegisterModule === "function") {
+        hooks.afterRegisterModule({ moduleId: descriptor.id, descriptor });
+      }
       return { id: descriptor.id };
     },
     unregisterModule(id) { return modules.delete(id); },
@@ -736,34 +1121,53 @@ function createLearningTestCore() {
       for (const capability of capabilities) grants.add(capability);
       return capabilities.slice();
     },
-    cancelTask() { return false; },
+    cancelTask(taskId, reason = "cancelled") {
+      const controller = tasks.get(taskId);
+      if (!controller) return false;
+      if (!controller.signal.aborted) controller.abort(String(reason));
+      return true;
+    },
     async runTask(moduleId, input, options) {
       const module = modules.get(moduleId);
       if (!module) fail("test module missing", "MODULE_NOT_REGISTERED");
       const missing = module.capabilities.filter(capability => !grants.has(capability));
       if (missing.length) fail("test capability denied", "CAPABILITY_REQUIRED", { missingCapabilities: missing });
-      const memory = {
-        async getRecord(id) {
-          return records.has(id) ? freezeSafe(records.get(id)) : null;
-        },
-        async listRecords(options = {}) {
-          return [...records.values()].slice(0, options.limit || MAX_RECORDS).map(freezeSafe);
-        },
-        async putRecord(record) {
-          if (!record || typeof record.id !== "string") fail("invalid test record", "INVALID_RECORD");
-          if (records.has(record.id)) fail("duplicate test record", "STORAGE_KEY_CONFLICT");
-          records.set(record.id, cloneSafeJsonPart2(record));
-          return true;
+      const controller = new AbortController();
+      tasks.set(options.id, controller);
+      try {
+        if (typeof hooks.onTaskStarted === "function") {
+          hooks.onTaskStarted({ taskId: options.id, moduleId, startedAt: Date.now() });
         }
-      };
-      const output = await module.execute({
-        taskId: options.id,
-        module: { id: moduleId },
-        input: freezeSafe(input),
-        signal: new AbortController().signal,
-        memory
-      });
-      return { taskId: options.id, status: "completed", output: freezeSafe(output) };
+        if (controller.signal.aborted) fail("test task cancelled before executor start", "TASK_ABORTED");
+        const memory = {
+          async getRecord(id) {
+            return records.has(id) ? freezeSafe(records.get(id)) : null;
+          },
+          async listRecords(options = {}) {
+            if (typeof testHooks.beforeListRecords === "function") {
+              await testHooks.beforeListRecords(options, controller.signal);
+            }
+            return [...records.values()].slice(0, options.limit || MAX_RECORDS).map(freezeSafe);
+          },
+          async putRecord(record) {
+            if (!record || typeof record.id !== "string") fail("invalid test record", "INVALID_RECORD");
+            if (records.has(record.id)) fail("duplicate test record", "STORAGE_KEY_CONFLICT");
+            records.set(record.id, cloneSafeJsonPart2(record));
+            return true;
+          }
+        };
+        const output = await module.execute({
+          taskId: options.id,
+          module: { id: moduleId },
+          input: freezeSafe(input),
+          signal: controller.signal,
+          memory
+        });
+        if (controller.signal.aborted) fail("test task aborted", "TASK_ABORTED");
+        return { taskId: options.id, status: "completed", output: freezeSafe(output) };
+      } finally {
+        tasks.delete(options.id);
+      }
     }
   };
 }
@@ -802,8 +1206,37 @@ export async function selfTest() {
     check("learning-engine-requires-ready-central-core", notReadyRejected);
 
     await engine.initialize();
-    check("reader-and-proposer-registered-under-central-core",
-      engine.diagnostics().registeredModules.reader && engine.diagnostics().registeredModules.proposer);
+    check("reader-proposer-and-observer-registered-under-central-core",
+      engine.diagnostics().registeredModules.reader &&
+      engine.diagnostics().registeredModules.proposer &&
+      engine.diagnostics().registeredModules.observer);
+    check("automatic-experience-learning-is-opt-in-by-default",
+      engine.diagnostics().automaticExperienceLearning === "disabled" &&
+      engine.diagnostics().automaticRuleActivation === "approval-required");
+
+    let registrationEngine = null;
+    let registrationDisposePromise = null;
+    let registrationTriggered = false;
+    const registrationCore = createLearningTestCore({ hooks: {
+      afterRegisterModule() {
+        if (!registrationTriggered) {
+          registrationTriggered = true;
+          registrationDisposePromise = registrationEngine.dispose();
+        }
+      }
+    }});
+    registrationEngine = createBrainLearningEnginePart2({ core: registrationCore, host });
+    const registrationOutcome = await registrationEngine.initialize().then(
+      () => "ready",
+      error => error && error.code ? error.code : "failed"
+    );
+    if (registrationDisposePromise) await registrationDisposePromise;
+    check("dispose-during-module-registration-does-not-resurrect-learning-engine",
+      registrationTriggered &&
+      registrationOutcome === "LEARNING_ENGINE_DISPOSED" &&
+      registrationEngine.diagnostics().state === "disposed" &&
+      registrationCore.modules.size === 0);
+    await registrationEngine.dispose();
 
     let forgedGestureRejected = false;
     try { engine.issueWriteApproval({ type: "click", isTrusted: true }); }
@@ -856,7 +1289,10 @@ export async function selfTest() {
     } catch (error) { credentialRejected = error.code === "SECRET_FIELD_REJECTED"; }
     check("credential-shaped-data-rejected", credentialRejected);
 
-    engine.requestPermissions(event, { read: true, write: true });
+    const writeOnlyRequest = engine.requestPermissions(event, { read: false, write: true });
+    check("learning-write-permission-includes-required-read-dependency",
+      writeOnlyRequest.includes("memory.read") && writeOnlyRequest.includes("memory.write"));
+
     const proposalApproval = engine.issueWriteApproval(event);
     const proposal = await engine.proposeCandidate(experience, proposalApproval);
     check("experience-candidate-is-persisted-as-proposed",
@@ -900,10 +1336,87 @@ export async function selfTest() {
       neuralProposal.activation === "not-activated" &&
       engine.diagnostics().automaticModelWeightTraining === false);
 
-    const review = await engine.reviewCandidate(
-      proposal.id, "accepted", engine.issueWriteApproval(event), "Candidate प्रस्ताव स्वीकार किया गया।"
+    let resumeCancelledRead = null;
+    let markCancelledReadStarted = null;
+    const cancelledReadStarted = new Promise(resolve => { markCancelledReadStarted = resolve; });
+    fakeCore.testHooks.beforeListRecords = () => new Promise(resolve => {
+      resumeCancelledRead = resolve;
+      markCancelledReadStarted();
+    });
+    const cancelledCandidateTitle = "Cancellation guard regression candidate";
+    const pendingCancelledWrite = engine.proposeCandidate(
+      { ...experience, title: cancelledCandidateTitle },
+      engine.issueWriteApproval(event)
     );
+    const cancellationObserved = pendingCancelledWrite.then(
+      () => false,
+      error => error && error.code === "TASK_ABORTED"
+    );
+    await cancelledReadStarted;
+    const cancellationCountPromise = engine.cancelActiveTasks("learning-self-test-cancel");
+    resumeCancelledRead();
+    const cancellationCount = await cancellationCountPromise;
+    const cancellationRejectedWrite = await cancellationObserved;
+    fakeCore.testHooks.beforeListRecords = null;
+    const cancelledCandidatePersisted = [...fakeCore.records.values()].some(
+      record => record && record.schema === CANDIDATE_SCHEMA && record.title === cancelledCandidateTitle
+    );
+    check("cancelled-write-is-stopped-after-pending-storage-read",
+      cancellationCount === 1 && cancellationRejectedWrite && !cancelledCandidatePersisted);
+
+    let startEngine = null;
+    let startDisposePromise = null;
+    let startTriggered = false;
+    const startCore = createLearningTestCore({ hooks: {
+      onTaskStarted(detail) {
+        if (detail.moduleId === BRAIN_LEARNING_WRITER_ID_PART2 && !startTriggered) {
+          startTriggered = true;
+          startDisposePromise = startEngine.dispose();
+        }
+      }
+    }});
+    startEngine = createBrainLearningEnginePart2({ core: startCore, host });
+    await startEngine.initialize();
+    startEngine.requestPermissions(event, { read: false, write: true });
+    const startCandidateTitle = "Reentrant task-start disposal regression";
+    const startOutcome = await startEngine.proposeCandidate(
+      { ...experience, title: startCandidateTitle },
+      startEngine.issueWriteApproval(event)
+    ).then(
+      () => "completed",
+      error => error && error.code ? error.code : "failed"
+    );
+    if (startDisposePromise) await startDisposePromise;
+    const startCandidatePersisted = [...startCore.records.values()].some(
+      record => record && record.schema === CANDIDATE_SCHEMA && record.title === startCandidateTitle
+    );
+    check("dispose-during-synchronous-task-start-cancels-learning-write",
+      startTriggered &&
+      startOutcome === "TASK_ABORTED" &&
+      startEngine.diagnostics().state === "disposed" &&
+      startCore.modules.size === 0 &&
+      !startCandidatePersisted);
+    await startEngine.dispose();
+
+    const reviewAttempts = await Promise.allSettled([
+      engine.reviewCandidate(
+        proposal.id, "accepted", engine.issueWriteApproval(event), "Candidate प्रस्ताव स्वीकार किया गया।"
+      ),
+      engine.reviewCandidate(
+        proposal.id, "rejected", engine.issueWriteApproval(event), "समकालिक दूसरा Review।"
+      )
+    ]);
+    const reviewRecords = [...fakeCore.records.values()].filter(
+      record => record && record.schema === REVIEW_SCHEMA && record.targetId === proposal.id
+    );
+    const review = reviewAttempts[0].status === "fulfilled" ? reviewAttempts[0].value : null;
+    check("concurrent-reviews-are-serialized-to-one-append",
+      Boolean(review) && review.decision === "accepted" &&
+      reviewAttempts[1].status === "rejected" &&
+      reviewAttempts[1].reason && reviewAttempts[1].reason.code === "LEARNING_ALREADY_REVIEWED" &&
+      reviewRecords.length === 1);
     check("candidate-review-is-append-only-and-version-bound",
+      Boolean(review) &&
       review.schema === REVIEW_SCHEMA &&
       review.targetId === proposal.id &&
       review.candidateVersion === "1.0.1" &&
@@ -924,6 +1437,63 @@ export async function selfTest() {
     const search = await engine.searchCandidates("intent", { kind: "neural-training" });
     check("candidate-search-filters-neural-datasets", search.results.length === 1 &&
       search.results[0].kind === "neural-training");
+
+    const autoCore = createLearningTestCore();
+    const autoEngine = createBrainLearningEnginePart2({ core: autoCore, host });
+    await autoEngine.initialize();
+    const automaticState = await autoEngine.enableAutomaticLearning(event);
+    check("automatic-learning-requires-explicit-memory-read-write-consent",
+      automaticState.automaticExperienceLearning === "active" &&
+      autoCore.grants.has("memory.read") && autoCore.grants.has("memory.write"));
+    const startedAt = Date.now() - 25;
+    autoCore.app.emit("brain:task-started", {
+      taskId: "observed-task-success",
+      moduleId: "main-brain.app-status",
+      startedAt
+    });
+    autoCore.app.emit("brain:task-completed", {
+      taskId: "observed-task-success",
+      moduleId: "main-brain.app-status",
+      startedAt,
+      completedAt: startedAt + 25
+    });
+    await autoEngine.flushAutomaticLearning();
+    const observations = await autoEngine.listAutomaticObservations({ limit: 10 });
+    const storedObservation = observations.results.find(item =>
+      item && item.schema === OBSERVATION_SCHEMA &&
+      item.taskId === "observed-task-success"
+    );
+    check("automatic-learning-persists-local-task-outcomes-without-chat-content",
+      Boolean(storedObservation) &&
+      storedObservation.outcome === "completed" &&
+      storedObservation.moduleId === "main-brain.app-status" &&
+      storedObservation.durationMs === 25 &&
+      !Object.prototype.hasOwnProperty.call(storedObservation, "prompt") &&
+      !Object.prototype.hasOwnProperty.call(storedObservation, "content"));
+    const countBeforeDisable = observations.total;
+    await autoEngine.disableAutomaticLearning();
+    check("automatic-learning-can-be-disabled-and-unsubscribes",
+      autoEngine.diagnostics().automaticExperienceLearning === "disabled");
+    autoCore.app.emit("brain:task-started", {
+      taskId: "observed-task-after-disable",
+      moduleId: "main-brain.app-status",
+      startedAt: Date.now()
+    });
+    autoCore.app.emit("brain:task-completed", {
+      taskId: "observed-task-after-disable",
+      moduleId: "main-brain.app-status",
+      startedAt: Date.now() - 1,
+      completedAt: Date.now()
+    });
+    await autoEngine.flushAutomaticLearning();
+    const afterDisable = await autoEngine.listAutomaticObservations({ limit: 10 });
+    check("disabled-automatic-learning-stops-future-observation-writes",
+      afterDisable.total === countBeforeDisable);
+    check("automatic-observation-never-activates-rules-or-model-weights",
+      autoEngine.diagnostics().automaticRuleActivation === "approval-required" &&
+      autoEngine.diagnostics().automaticModelWeightTraining === false &&
+      afterDisable.results.every(item => item.activation === "observation-only"));
+    await autoEngine.dispose();
 
     const diagnostics = engine.diagnostics();
     check("diagnostics-distinguish-learning-from-neural-weight-training",
