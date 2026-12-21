@@ -1776,14 +1776,17 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
     constructor(type) { this.type = type; this.target = null; }
   }
   const host = Object.create(globalThis);
-  // Object.create(globalThis) does not preserve receiver-sensitive browser
-  // accessors such as crypto. Expose the native objects as own properties so
-  // Core/Planner can call randomUUID with the correct Crypto receiver.
-  host.crypto = globalThis.crypto;
-  host.Date = Date;
-  host.AbortController = AbortController;
-  host.Event = RuntimeEvent;
-  host.window = { confirm: () => false };
+  // Object.create(globalThis) preserves inherited accessors. In Node.js 24,
+  // globalThis.crypto is getter-only, so assignment throws in strict modules.
+  // Define the test host's native APIs as own properties instead; this keeps
+  // receiver-sensitive methods (for example crypto.randomUUID) correctly bound.
+  Object.defineProperties(host, {
+    crypto: { configurable: true, enumerable: true, writable: true, value: globalThis.crypto },
+    Date: { configurable: true, enumerable: true, writable: true, value: Date },
+    AbortController: { configurable: true, enumerable: true, writable: true, value: AbortController },
+    Event: { configurable: true, enumerable: true, writable: true, value: RuntimeEvent },
+    window: { configurable: true, enumerable: true, writable: true, value: { confirm: () => false } }
+  });
   host.addEventListener = (type, callback, options = {}) => {
     if (!hostListeners.has(type)) hostListeners.set(type, new Set());
     hostListeners.get(type).add({ callback, once: Boolean(options && options.once) });
