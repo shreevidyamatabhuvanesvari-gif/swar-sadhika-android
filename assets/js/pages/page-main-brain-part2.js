@@ -1789,7 +1789,7 @@ export function selfTest() {
   const checks = [];
   const check = (id, passed, detail = "") => checks.push({ id, passed: Boolean(passed), ...(detail ? { detail } : {}) });
   try {
-    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.4.0");
+    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.5.0");
     check("learning-engine-imported", typeof createBrainLearningEnginePart2 === "function");
     check("contextual-reasoning-engine-imported", typeof createBrainReasoningEnginePart2 === "function");
     const readyReasoningStatus = formatReasoningCoreStatus({
