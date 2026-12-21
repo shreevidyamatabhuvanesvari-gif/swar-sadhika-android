@@ -385,9 +385,13 @@ export function createBrainSpeechSingingAdapterPart2(options = {}) {
   let lastError = null;
   let lastResult = null;
   let registeredCore = null;
+  let registrationInProgress = false;
+  let disposePromise = null;
 
   function ensureUsable() {
-    if (disposed) fail("Speech/Singing Adapter बंद हो चुका है।", "ADAPTER_DISPOSED");
+    if (disposed || state === "disposing" || state === "disposed") {
+      fail("Speech/Singing Adapter बंद हो चुका है।", "ADAPTER_DISPOSED");
+    }
   }
 
   function emit(type, detail = {}) {
@@ -618,13 +622,33 @@ export function createBrainSpeechSingingAdapterPart2(options = {}) {
 
   function registerWithCore(core) {
     ensureUsable();
-    if (!core || typeof core.registerModule !== "function") fail("वास्तविक Brain Core आवश्यक है।", "BRAIN_CORE_REQUIRED");
+    if (!core || typeof core.registerModule !== "function" ||
+        typeof core.unregisterModule !== "function") {
+      fail("वास्तविक Brain Core का register/unregister contract आवश्यक है।", "BRAIN_CORE_REQUIRED");
+    }
     if (!backend) fail("Core Skill पंजीकृत करने से पहले वास्तविक स्थानीय Singing Backend configure करें।", "SINGING_BACKEND_NOT_CONFIGURED");
-    if (registeredCore) fail("यह Adapter पहले से Brain Core में पंजीकृत है।", "CORE_REGISTRATION_DUPLICATE");
+    if (registeredCore || registrationInProgress) fail("यह Adapter पहले से Brain Core में पंजीकृत या register हो रहा है।", "CORE_REGISTRATION_DUPLICATE");
     const descriptor = createCoreSkillDescriptor();
-    const result = core.registerModule(descriptor);
+    // Publish the Core reference before registerModule: Core emits its lifecycle
+    // event synchronously, and a listener may dispose this adapter re-entrantly.
     registeredCore = core;
-    return result;
+    registrationInProgress = true;
+    try {
+      const result = core.registerModule(descriptor);
+      if (disposed || state === "disposing" || state === "disposed") {
+        try { core.unregisterModule(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2); } catch (_) {}
+        fail("Core registration के दौरान Adapter बंद कर दिया गया।", "ADAPTER_DISPOSED");
+      }
+      return result;
+    } catch (error) {
+      try { core.unregisterModule(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2); } catch (_) {}
+      registeredCore = null;
+      if (error instanceof BrainSpeechSingingErrorPart2) throw error;
+      throw new BrainSpeechSingingErrorPart2("Speech/Singing Skill Core में register नहीं हो सका।",
+        "CORE_REGISTRATION_FAILED", null, error);
+    } finally {
+      registrationInProgress = false;
+    }
   }
 
   function getStatus() {
@@ -648,15 +672,27 @@ export function createBrainSpeechSingingAdapterPart2(options = {}) {
   }
 
   async function dispose() {
+    if (disposePromise) return disposePromise;
     if (disposed) return;
-    if (active) await stop("adapter-disposed");
-    disposed = true;
-    await player.dispose();
-    if (options.disposeBackendOnDispose === true && backend) await backend.dispose();
-    if (options.disposeTtsEngineOnDispose === true && typeof ttsEngine.dispose === "function") await ttsEngine.dispose();
-    if (options.disposePlannerOnDispose === true && typeof planner.dispose === "function") await planner.dispose();
-    listeners.clear();
-    state = "disposed";
+    state = "disposing";
+    disposePromise = (async () => {
+      const core = registeredCore;
+      registeredCore = null;
+      if (active) {
+        try { await stop("adapter-disposed"); } catch (_) {}
+      }
+      disposed = true;
+      if (core) {
+        try { core.unregisterModule(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2); } catch (_) {}
+      }
+      await player.dispose();
+      if (options.disposeBackendOnDispose === true && backend) await backend.dispose();
+      if (options.disposeTtsEngineOnDispose === true && typeof ttsEngine.dispose === "function") await ttsEngine.dispose();
+      if (options.disposePlannerOnDispose === true && typeof planner.dispose === "function") await planner.dispose();
+      listeners.clear();
+      state = "disposed";
+    })();
+    return disposePromise;
   }
 
   return Object.freeze({
@@ -755,6 +791,47 @@ export async function selfTest() {
     } catch (error) { voiceCloneRejected = error && error.code === "VOICE_PROFILE_NOT_ALLOWED"; }
     add("reference-voice-cloning-is-rejected", voiceCloneRejected);
     add("no-audio-is-claimed-before-pcm-arrives", adapter.getStatus().lastResult === null);
+
+    const coreModules = new Map();
+    const fakeCore = {
+      registerModule(descriptor) {
+        if (coreModules.has(descriptor.id)) fail("duplicate self-test core module", "DUPLICATE_MODULE");
+        coreModules.set(descriptor.id, descriptor);
+        return { id: descriptor.id };
+      },
+      unregisterModule(id) { return coreModules.delete(id); }
+    };
+    const registrationAdapter = createBrainSpeechSingingAdapterPart2({ target: {}, ttsEngine, planner });
+    registrationAdapter.configureBackend({
+      id: "local-test-backend",
+      kind: "local-neural-singing",
+      executionMode: "local",
+      inferenceRequiresNetwork: false,
+      model: {
+        id: "self-test-model",
+        version: "1.0.0",
+        license: "test-only",
+        source: "https://example.org/test-model-manifest",
+        manifestSha256: "a".repeat(64)
+      },
+      capabilities: { sanskrit: true, melody: true, streamingPcm: true, remoteInference: false },
+      probe: async () => ({ supported: true, executionMode: "local", inferenceRequiresNetwork: false }),
+      initialize: async () => true,
+      getVoices: async () => [{ id: "test-feminine", label: "Test feminine", presentation: "feminine", voiceMode: "pretrained-synthetic", languages: ["sa", "hi"] }],
+      synthesize: async () => ({ status: "completed" }),
+      pause: async () => true,
+      resume: async () => true,
+      cancel: async () => true,
+      dispose: async () => true
+    });
+    registrationAdapter.registerWithCore(fakeCore);
+    add("core-registration-registers-the-real-local-skill-descriptor",
+      coreModules.has(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2) &&
+      coreModules.get(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2).capabilities.includes("tts.speak"));
+    await registrationAdapter.dispose();
+    add("adapter-dispose-unregisters-core-skill",
+      !coreModules.has(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2) &&
+      registrationAdapter.getStatus().state === "disposed");
   } catch (error) {
     add("runtime-self-test-completed", false, { code: error && error.code || "SELF_TEST_ERROR", message: error && error.message || String(error) });
   } finally {

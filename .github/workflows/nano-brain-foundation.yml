@@ -69,6 +69,7 @@ jobs:
           import { selfTest as memoryTest } from "./assets/js/brain/brain-memory-engine-part2.js";
           import { selfTest as pageTest } from "./assets/js/pages/page-nano-brain-part2.js";
           import { selfTest as mediaLearningTest } from "./assets/js/brain/brain-media-learning-adapter-part2.js";
+          import { selfTest as speechSingingTest } from "./assets/js/brain/brain-speech-singing-adapter-part2.js";
 
           const suites = [
             ["Security Foundation", securityTest],
@@ -76,7 +77,8 @@ jobs:
             ["Central Brain Core", coreTest],
             ["Central Brain Memory Engine", memoryTest],
             ["Nano Brain Page", pageTest],
-            ["Local Media Learning Adapter", mediaLearningTest]
+            ["Local Media Learning Adapter", mediaLearningTest],
+            ["Local Speech/Singing Adapter", speechSingingTest]
           ];
           let total = 0;
           let passed = 0;
