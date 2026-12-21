@@ -16,10 +16,11 @@ import { selfTest as runBrainMemorySelfTest } from "./brain-memory-engine-part2.
 import { selfTest as runBrainKnowledgeSelfTest } from "./brain-knowledge-engine-part2.js";
 import { selfTest as runBrainLearningSelfTest } from "./brain-learning-engine-part2.js";
 import { selfTest as runBrainTaskPlannerSelfTest } from "./brain-task-planner-part2.js";
+import { selfTest as runBrainReasoningSelfTest } from "./brain-reasoning-engine-part2.js";
 import { selfTest as runNanoBrainPageSelfTest } from "../pages/page-nano-brain-part2.js";
 import { selfTest as runMainBrainPageSelfTest } from "../pages/page-main-brain-part2.js";
 
-export const BRAIN_FOUNDATION_SELFTEST_VERSION_PART2 = "1.5.0";
+export const BRAIN_FOUNDATION_SELFTEST_VERSION_PART2 = "1.6.0";
 
 const SUITES = Object.freeze([
   Object.freeze({
@@ -61,6 +62,11 @@ const SUITES = Object.freeze([
     id: "brain-task-planner",
     name: "Central Brain Deterministic Task Planner",
     run: runBrainTaskPlannerSelfTest
+  }),
+  Object.freeze({
+    id: "brain-reasoning",
+    name: "Central Brain Contextual Symbolic Reasoning Engine",
+    run: runBrainReasoningSelfTest
   }),
   Object.freeze({
     id: "nano-brain-page",
