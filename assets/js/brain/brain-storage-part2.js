@@ -13,7 +13,7 @@ import {
   verifySha256Part2
 } from "./brain-security-part2.js";
 
-export const BRAIN_STORAGE_VERSION_PART2 = "1.1.0";
+export const BRAIN_STORAGE_VERSION_PART2 = "1.1.1";
 
 const DEFAULT_DB_NAME = "swar-sadhika-brain-part2";
 const DB_VERSION = 2;
@@ -138,9 +138,14 @@ function createMemoryBackend() {
       }
       for (const storeName of Object.values(STORES)) {
         const map = mapFor(storeName);
+        const incomingKeys = new Set();
         for (const item of prepared[storeName]) {
           const key = storeName === "metadata" ? item.key : item.id;
           if (map.has(key)) fail("Backup में मौजूदा key से टकराव है: " + key, "BACKUP_KEY_CONFLICT");
+          if (incomingKeys.has(key)) {
+            fail("Backup में एक Storage key दोहराई गई है: " + key, "BACKUP_KEY_CONFLICT");
+          }
+          incomingKeys.add(key);
         }
       }
       for (const storeName of Object.values(STORES)) {
@@ -938,6 +943,33 @@ export async function selfTest() {
     const restoredRecord = await restored.getRecord("storage-test-record");
     check("checksummed-backup-import-roundtrip",
       imported.records === 1 && restoredRecord && restoredRecord.value === 7);
+
+    const duplicatePayload = cloneSafeJsonPart2(backup.payload);
+    duplicatePayload.stores.records = [
+      { id: "unique-before-duplicate", kind: "test", value: "must-not-partially-import" },
+      { id: "duplicate-import-record", kind: "test", value: "first" },
+      { id: "duplicate-import-record", kind: "test", value: "second" }
+    ];
+    const duplicateSerialized = JSON.stringify(duplicatePayload);
+    const duplicateBackup = {
+      format: backup.format,
+      formatVersion: backup.formatVersion,
+      sha256: await sha256HexPart2(duplicateSerialized, globalThis.crypto),
+      payload: duplicatePayload
+    };
+    const duplicateTarget = await createBrainStoragePart2({
+      host: {},
+      dbName: "swar-brain-storage-duplicate-selftest",
+      allowVolatileFallback: true
+    });
+    let duplicateBatchRejected = false;
+    try { await duplicateTarget.importBackup(duplicateBackup); }
+    catch (error) { duplicateBatchRejected = error.code === "BACKUP_KEY_CONFLICT"; }
+    const partialRecord = await duplicateTarget.getRecord("unique-before-duplicate");
+    const duplicateRecord = await duplicateTarget.getRecord("duplicate-import-record");
+    check("memory-backup-duplicate-batch-rejected-without-partial-writes",
+      duplicateBatchRejected && partialRecord === null && duplicateRecord === null);
+    await duplicateTarget.dispose();
 
     let tamperRejected = false;
     const tampered = {
