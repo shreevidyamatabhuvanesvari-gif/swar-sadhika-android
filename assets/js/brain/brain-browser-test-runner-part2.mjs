@@ -406,6 +406,115 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
     }, { selector: hostSelector, expected: text }, { timeout });
   }
 
+  async function captureVoiceStudioSnapshot(phase, expected = []) {
+    try {
+      return await page.evaluate(async ({ selector, currentPhase, expectedText }) => {
+        const host = document.querySelector(selector);
+        const root = host && host.shadowRoot;
+        if (!root) {
+          return {
+            phase: currentPhase,
+            expected: expectedText,
+            hostPresent: Boolean(host),
+            shadowRootPresent: false,
+            url: location.href,
+            visibility: document.visibilityState
+          };
+        }
+
+        const textOf = node => node ? String(node.textContent || "").trim() : "";
+        const statuses = [...root.querySelectorAll(".status, .bank-status")]
+          .map(node => ({
+            className: String(node.className || ""),
+            text: textOf(node).slice(0, 1200)
+          }));
+        const api = window.__SwarSadhikaUniversalVoiceStudioPart2;
+        let apiStatus = null;
+        let apiStatusError = null;
+        if (api && typeof api.getStatus === "function") {
+          try {
+            apiStatus = api.getStatus();
+            if (apiStatus && apiStatus.sampleBank &&
+                typeof apiStatus.sampleBank.getSampleBankStatus === "function") {
+              apiStatus.sampleBank = {
+                ...apiStatus.sampleBank,
+                runtime: await apiStatus.sampleBank.getSampleBankStatus()
+              };
+              delete apiStatus.sampleBank.getSampleBankStatus;
+            }
+          } catch (error) {
+            apiStatusError = error && error.message ? error.message : String(error);
+          }
+        }
+
+        const selected = root.querySelector(".recording-select");
+        const phrase = root.querySelector(".text");
+        const sing = root.querySelector(".bank-sing");
+        return {
+          phase: currentPhase,
+          expected: expectedText,
+          url: location.href,
+          visibility: document.visibilityState,
+          hostPresent: true,
+          shadowRootPresent: true,
+          panelHidden: Boolean(root.querySelector(".panel")?.hidden),
+          bankStatus: textOf(root.querySelector(".bank-status")),
+          playbackStatus: textOf(root.querySelector(".panel > .status")),
+          allStatuses: statuses,
+          selectedRecording: selected ? {
+            value: selected.value,
+            disabled: selected.disabled,
+            selectedLabel: selected.selectedOptions?.[0]?.textContent || ""
+          } : null,
+          phrase: phrase ? phrase.value : null,
+          singButton: sing ? {
+            disabled: sing.disabled,
+            text: textOf(sing)
+          } : null,
+          annotatedUnits: [...root.querySelectorAll(".unit-list .bank-item")]
+            .map(node => textOf(node).slice(0, 300)),
+          apiStatus,
+          apiStatusError,
+          audioContextConstructors: {
+            audioContext: typeof window.AudioContext === "function",
+            webkitAudioContext: typeof window.webkitAudioContext === "function"
+          }
+        };
+      }, { selector: hostSelector, currentPhase: phase, expectedText: expected });
+    } catch (error) {
+      return {
+        phase,
+        expected,
+        snapshotError: error && error.message ? error.message : String(error)
+      };
+    }
+  }
+
+  async function waitForPlaybackStatus(expectedFragments, phase, timeout = Math.min(TEST_TIMEOUT_MS, 30000)) {
+    try {
+      await page.waitForFunction(({ selector, fragments }) => {
+        const host = document.querySelector(selector);
+        const root = host && host.shadowRoot;
+        const status = root && root.querySelector(".panel > .status");
+        const text = status ? String(status.textContent || "") : "";
+        return Boolean(status && fragments.every(fragment => text.includes(fragment)));
+      }, { selector: hostSelector, fragments: expectedFragments }, { timeout });
+    } catch (error) {
+      const snapshot = await captureVoiceStudioSnapshot(phase, expectedFragments);
+      fail("Voice Studio playback stage did not reach its expected status.", {
+        phase,
+        timeoutMs: timeout,
+        expectedStatusFragments: expectedFragments,
+        observedState: snapshot,
+        pageErrors: instance.state.pageErrors,
+        consoleErrors: instance.state.consoleErrors || [],
+        failedLocalResponses: instance.state.failedLocalResponses,
+        externalRequests: instance.state.externalRequests,
+        waitError: error && error.message ? error.message : String(error)
+      });
+    }
+  }
+
   try {
     const url = origin + "/index.html?voice-studio-chromium-audit=1";
     log("Opening Voice Studio in Chromium:", { url });
@@ -506,24 +615,20 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
 
     // This is the production path: exact phrase coverage must play the original
     // recorded buffer. Voice-profile DSP is intentionally not a prerequisite.
+    const prePlaybackSnapshot = await captureVoiceStudioSnapshot("before-recorded-playback", [phrase]);
+    log("Voice Studio state before recorded playback:", prePlaybackSnapshot);
     await reloadedHost.locator(".bank-sing").click();
-    await page.waitForFunction(({ selector }) => {
-      const host = document.querySelector(selector);
-      const root = host && host.shadowRoot;
-      const status = root && root.querySelector(".panel > .status");
-      return Boolean(status &&
-        status.textContent.includes("मित्र की मूल रिकॉर्डिंग से 2 चिह्नित ध्वनि-खंड") &&
-        status.textContent.includes("1 जोड़ पर Equal-Power Crossfade"));
-    }, { selector: hostSelector }, { timeout: TEST_TIMEOUT_MS });
+    milestones.push("recorded-playback-button-clicked");
+
+    await waitForPlaybackStatus([
+      "मित्र की मूल रिकॉर्डिंग से 2 चिह्नित ध्वनि-खंड",
+      "1 जोड़ पर Equal-Power Crossfade"
+    ], "resolve-recorded-units-and-start-playback");
     milestones.push("two-recorded-segments-resolved-and-crossfade-confirmed");
 
-    await page.waitForFunction(({ selector }) => {
-      const host = document.querySelector(selector);
-      const root = host && host.shadowRoot;
-      const status = root && root.querySelector(".panel > .status");
-      return Boolean(status &&
-        status.textContent.includes("मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ 1 crossfade"));
-    }, { selector: hostSelector }, { timeout: TEST_TIMEOUT_MS });
+    await waitForPlaybackStatus([
+      "मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ 1 crossfade"
+    ], "complete-recorded-playback");
     milestones.push("two-segment-original-recording-playback-completed-in-chromium");
 
     const browserReport = await page.evaluate(() => ({
