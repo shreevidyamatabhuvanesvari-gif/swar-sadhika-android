@@ -18,7 +18,7 @@ import {
   validateSkillManifestPart2
 } from "./brain-security-part2.js";
 
-export const BRAIN_CORE_VERSION_PART2 = "1.0.1";
+export const BRAIN_CORE_VERSION_PART2 = "1.0.2";
 
 const MANIFEST_SCHEMA = "swar-sadhika.brain.skill-registry";
 const MAX_TASK_ID_LENGTH = 96;
@@ -82,6 +82,23 @@ function emitSafely(app, name, detail) {
   try { app.emit(name, detail); } catch (_) {}
 }
 
+function normalizeModuleEventName(name) {
+  if (typeof name !== "string" ||
+      !/^[a-z0-9][a-z0-9:_-]{0,78}$/i.test(name)) {
+    fail("Module Event नाम अमान्य है।", "INVALID_MODULE_EVENT");
+  }
+  if (name.startsWith("brain:") && !name.startsWith("brain:module:")) {
+    fail("Core के lifecycle events केवल Core स्वयं जारी कर सकता है।", "RESERVED_MODULE_EVENT");
+  }
+  const normalized = name.startsWith("brain:module:")
+    ? name
+    : "brain:module:" + name;
+  if (!/^brain:[a-z0-9][a-z0-9:_-]{0,78}$/i.test(normalized)) {
+    fail("Module Event नाम की लंबाई या संरचना अमान्य है।", "INVALID_MODULE_EVENT");
+  }
+  return normalized;
+}
+
 function moduleSummary(entry) {
   return Object.freeze({
     id: entry.skill.id,
@@ -111,6 +128,23 @@ export function createBrainCorePart2(options = {}) {
   let sequence = 0;
   const modules = new Map();
   const tasks = new Map();
+
+  function emitModuleEvent(name, detail = null) {
+    return integration.app.emit(
+      normalizeModuleEventName(name),
+      freezeData(detail)
+    );
+  }
+
+  // Module code receives a narrow App bridge. Core lifecycle events are
+  // reserved; module-authored events stay inside the brain:module:* namespace.
+  const moduleApp = Object.freeze({
+    version: integration.app.version,
+    emit: emitModuleEvent,
+    navigate(route) {
+      return integration.app.navigate(route);
+    }
+  });
 
   function assertNotDisposed() {
     if (state === "disposing" || state === "disposed") {
@@ -238,15 +272,9 @@ export function createBrainCorePart2(options = {}) {
       module: moduleSummary(entry),
       input: safeInput,
       signal: controller.signal,
-      app: integration.app,
+      app: moduleApp,
       memory: needsMemory ? integration.getMemory() : null,
-      emit(name, detail = null) {
-        if (typeof name !== "string" || !/^[a-z0-9][a-z0-9:_-]{0,78}$/i.test(name)) {
-          fail("Module Event नाम अमान्य है।", "INVALID_MODULE_EVENT");
-        }
-        emitSafely(integration.app, name.startsWith("brain:") ? name : "brain:module:" + name,
-          freezeData(detail));
-      }
+      emit: emitModuleEvent
     });
 
     const task = {
@@ -257,12 +285,15 @@ export function createBrainCorePart2(options = {}) {
       promise: null
     };
     tasks.set(taskId, task);
-    emitSafely(integration.app, "brain:task-started", {
-      taskId, moduleId, startedAt
-    });
 
-    task.promise = (async () => {
+    // Assign the tracked Promise before publishing task-started. App listeners
+    // may synchronously cancel this task or dispose the Core from that event.
+    // The executor runs in a microtask and must re-check cancellation first.
+    task.promise = Promise.resolve().then(async () => {
       try {
+        if (controller.signal.aborted || state === "disposing" || state === "disposed") {
+          fail("Task शुरू होने से पहले रद्द किया गया।", "TASK_ABORTED", { taskId, moduleId });
+        }
         const rawOutput = await entry.execute(context);
         if (controller.signal.aborted || state === "disposing" || state === "disposed") {
           fail("Task को रद्द कर दिया गया।", "TASK_ABORTED", { taskId, moduleId });
@@ -298,8 +329,11 @@ export function createBrainCorePart2(options = {}) {
       } finally {
         tasks.delete(taskId);
       }
-    })();
+    });
 
+    emitSafely(integration.app, "brain:task-started", {
+      taskId, moduleId, startedAt
+    });
     return task.promise;
   }
 
@@ -611,6 +645,54 @@ export async function selfTest() {
     catch (error) { cancellationObserved = error.code === "TASK_ABORTED"; }
     check("task-cancellation-is-cooperative-and-observable", cancelled && cancellationObserved);
 
+    let preStartExecutorInvoked = false;
+    core.registerModule({
+      id: "selftest.cancel-before-execute",
+      title: "Cancel Before Executor Starts",
+      risk: "low",
+      capabilities: [],
+      execute: async () => {
+        preStartExecutorInvoked = true;
+        return { executed: true };
+      }
+    });
+    const unsubscribePreStart = integration.app.on("brain:task-started", detail => {
+      if (detail.moduleId === "selftest.cancel-before-execute") {
+        core.cancelTask(detail.taskId, "cancel-before-executor");
+      }
+    });
+    let preStartErrorCode = "";
+    try { await core.runTask("selftest.cancel-before-execute"); }
+    catch (error) { preStartErrorCode = error.code || ""; }
+    unsubscribePreStart();
+    check("pre-start-cancellation-prevents-executor",
+      preStartErrorCode === "TASK_ABORTED" && !preStartExecutorInvoked);
+
+    const eventStartIndex = integration.emitted.length;
+    core.registerModule({
+      id: "selftest.module-event-boundary",
+      title: "Module Event Namespace Boundary",
+      risk: "low",
+      capabilities: [],
+      execute: async ({ emit, app }) => {
+        emit("selftest-progress", { phase: "running" });
+        let contextReservedEventRejected = false;
+        let appReservedEventRejected = false;
+        try { emit("brain:core-ready", { forged: true }); }
+        catch (error) { contextReservedEventRejected = error.code === "RESERVED_MODULE_EVENT"; }
+        try { app.emit("brain:task-completed", { forged: true }); }
+        catch (error) { appReservedEventRejected = error.code === "RESERVED_MODULE_EVENT"; }
+        return { contextReservedEventRejected, appReservedEventRejected };
+      }
+    });
+    const eventBoundaryResult = await core.runTask("selftest.module-event-boundary");
+    const emittedByEventTest = integration.emitted.slice(eventStartIndex);
+    check("module-events-cannot-forge-core-lifecycle-events",
+      eventBoundaryResult.output.contextReservedEventRejected &&
+      eventBoundaryResult.output.appReservedEventRejected &&
+      emittedByEventTest.some(item => item.name === "brain:module:selftest-progress") &&
+      !emittedByEventTest.some(item => item.detail && item.detail.forged === true));
+
     const status = await core.diagnostics();
     check("core-diagnostics-are-honest-about-uninstalled-intelligence",
       status.reasoningEngine === "not-installed" &&
@@ -648,6 +730,62 @@ export async function selfTest() {
   } finally {
     await core.dispose();
     await integration.dispose();
+  }
+
+  // An App listener can synchronously dispose the Core while handling
+  // brain:task-started. The tracked task must already exist and its executor
+  // must observe cancellation before any module code runs.
+  let reentrantIntegration = null;
+  let reentrantCore = null;
+  let reentrantDisposePromise = null;
+  let reentrantUnsubscribe = null;
+  let reentrantExecutorInvoked = false;
+  let reentrantTaskErrorCode = "";
+  try {
+    reentrantIntegration = createFakeIntegrationPart2();
+    reentrantCore = createBrainCorePart2({
+      integration: reentrantIntegration,
+      host: globalThis
+    });
+    await reentrantCore.initialize();
+    reentrantCore.registerModule({
+      id: "selftest.dispose-on-task-start",
+      title: "Dispose During Task Start Event",
+      risk: "low",
+      capabilities: [],
+      execute: async () => {
+        reentrantExecutorInvoked = true;
+        return { executed: true };
+      }
+    });
+    reentrantUnsubscribe = reentrantIntegration.app.on("brain:task-started", detail => {
+      if (detail.moduleId === "selftest.dispose-on-task-start") {
+        reentrantDisposePromise = reentrantCore.dispose();
+      }
+    });
+    try { await reentrantCore.runTask("selftest.dispose-on-task-start"); }
+    catch (error) { reentrantTaskErrorCode = error.code || ""; }
+    if (reentrantDisposePromise) await reentrantDisposePromise;
+    const reentrantStatus = reentrantCore.getStatus();
+    check("dispose-from-task-start-event-waits-and-prevents-execution",
+      Boolean(reentrantDisposePromise) &&
+      reentrantTaskErrorCode === "TASK_ABORTED" &&
+      !reentrantExecutorInvoked &&
+      reentrantStatus.state === "disposed" &&
+      reentrantStatus.activeTaskCount === 0);
+  } catch (error) {
+    check("dispose-from-task-start-event-waits-and-prevents-execution", false,
+      error && error.message ? error.message : String(error));
+  } finally {
+    if (reentrantUnsubscribe) {
+      try { reentrantUnsubscribe(); } catch (_) {}
+    }
+    if (reentrantCore) {
+      try { await reentrantCore.dispose(); } catch (_) {}
+    }
+    if (reentrantIntegration) {
+      try { await reentrantIntegration.dispose(); } catch (_) {}
+    }
   }
 
   // A caller may dispose the Core while its Integration initialization is
