@@ -360,6 +360,7 @@ function orderTasks(tasks, maxParallel) {
 
     const selected = ready.slice(0, maxParallel);
     const waveNumber = waves.length + 1;
+    const orderOffset = ordered.length;
     const waveTasks = selected.map((task, index) => {
       remaining.delete(task.id);
       completed.add(task.id);
@@ -377,7 +378,7 @@ function orderTasks(tasks, maxParallel) {
         verification: task.verification,
         estimatedBudgetMs: task.estimatedBudgetMs,
         state: "PLANNED",
-        order: ordered.length + index + 1,
+        order: orderOffset + index + 1,
         wave: waveNumber
       });
       ordered.push(planned);
@@ -467,8 +468,13 @@ function validatePlanDocument(plan) {
   add("capabilities-use-the-known-catalogue",
     plan.requiredCapabilities && Array.isArray(plan.requiredCapabilities) &&
     plan.requiredCapabilities.every(item => KNOWN_CAPABILITIES.has(item)));
+  const executablePayloadKey = key => {
+    const normalized = key.replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+      .replace(/[^a-z0-9]+/gi, "-").toLowerCase();
+    return /(?:^|-)(?:code|script|executor|function|execute|executable|command|payload|handler)(?:-|$)/.test(normalized);
+  };
   add("no-task-contains-an-executable-payload",
-    plan.tasks.every(task => task && !Object.keys(task).some(key => /(?:code|script|executor|function)/i.test(key))));
+    plan.tasks.every(task => task && !Object.keys(task).some(executablePayloadKey)));
 
   const passed = checks.filter(item => item.passed).length;
   const failed = checks.length - passed;
@@ -818,6 +824,9 @@ export async function selfTest() {
       taskById.get("task.prepare").wave < taskById.get("task.analyze").wave &&
       taskById.get("task.prepare").wave < taskById.get("task.index").wave);
 
+    check("task-order-is-contiguous-across-parallel-wave",
+      plan.tasks.map(task => task.order).join(",") === "1,2,3");
+
     check("independent-tasks-share-a-parallel-wave",
       plan.waves.some(wave => wave.taskIds.includes("task.analyze") === false &&
         wave.taskIds.includes("task.index") && wave.taskIds.includes("task.prepare")) === false &&
@@ -929,6 +938,11 @@ export async function selfTest() {
     tampered.executionAllowed = true;
     tamperRejected = planner.validatePlan(tampered).status === "FAILED";
     check("tampered-plan-cannot-enable-execution", tamperRejected);
+
+    const executablePayload = cloneSafeJsonPart2(plan);
+    executablePayload.tasks[0].script = "return true";
+    check("task-executable-script-field-rejected",
+      planner.validatePlan(executablePayload).status === "FAILED");
 
     let secretRejected = false;
     try {
