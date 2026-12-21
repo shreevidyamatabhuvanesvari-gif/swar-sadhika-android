@@ -791,7 +791,7 @@ function createMemoryEngineTestCore(options = {}) {
     get records() { return records; },
     get modules() { return modules; }
   };
-}}
+}
 
 class MemoryTestEventPart2 {
   constructor(type) {
