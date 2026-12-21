@@ -17,7 +17,9 @@ import { selfTest as runBrainMemorySelfTest } from "./brain-memory-engine-part2.
 import { selfTest as runBrainKnowledgeSelfTest } from "./brain-knowledge-engine-part2.js";
 import { selfTest as runBrainLearningSelfTest } from "./brain-learning-engine-part2.js";
 import { selfTest as runBrainTaskPlannerSelfTest } from "./brain-task-planner-part2.js";
-import { createBrainReasoningEnginePart2, selfTest as runBrainReasoningSelfTest } from "./brain-reasoning-engine-part2.js";
+import { selfTest as runBrainReasoningSelfTest } from "./brain-reasoning-engine-part2.js";
+import { selfTest as runMediaLearningAdapterSelfTest } from "./brain-media-learning-adapter-part2.js";
+import { selfTest as runSpeechSingingAdapterSelfTest } from "./brain-speech-singing-adapter-part2.js";
 import { selfTest as runNanoBrainPageSelfTest } from "../pages/page-nano-brain-part2.js";
 import { selfTest as runMainBrainPageSelfTest } from "../pages/page-main-brain-part2.js";
 
@@ -68,6 +70,16 @@ const SUITES = Object.freeze([
     id: "brain-reasoning",
     name: "Central Brain Contextual Symbolic Reasoning Engine",
     run: runBrainReasoningSelfTest
+  }),
+  Object.freeze({
+    id: "media-learning-adapter",
+    name: "Local Media Learning Adapter",
+    run: runMediaLearningAdapterSelfTest
+  }),
+  Object.freeze({
+    id: "speech-singing-adapter",
+    name: "Local Speech and Singing Adapter",
+    run: runSpeechSingingAdapterSelfTest
   }),
   Object.freeze({
     id: "reasoning-core-integration",
