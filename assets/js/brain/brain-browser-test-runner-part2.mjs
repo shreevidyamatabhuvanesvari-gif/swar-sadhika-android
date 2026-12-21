@@ -428,6 +428,9 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
             className: String(node.className || ""),
             text: textOf(node).slice(0, 1200)
           }));
+        const matchedPlaybackStatus = statuses.find(item =>
+          expectedText.some(fragment => fragment && item.text.includes(fragment))
+        );
         const api = window.__SwarSadhikaUniversalVoiceStudioPart2;
         let apiStatus = null;
         let apiStatusError = null;
@@ -459,7 +462,8 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
           shadowRootPresent: true,
           panelHidden: Boolean(root.querySelector(".panel")?.hidden),
           bankStatus: textOf(root.querySelector(".bank-status")),
-          playbackStatus: textOf(root.querySelector(".panel > .status")),
+          playbackStatus: matchedPlaybackStatus?.text ||
+            textOf(root.querySelector(".panel > .status")),
           allStatuses: statuses,
           selectedRecording: selected ? {
             value: selected.value,
@@ -500,16 +504,30 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
       const observed = await page.waitForFunction(({ selector, fragments, fallbackFragments }) => {
         const host = document.querySelector(selector);
         const root = host && host.shadowRoot;
-        const status = root && root.querySelector(".panel > .status");
-        const text = status ? String(status.textContent || "") : "";
-        if (!status) return false;
+        if (!root) return false;
 
-        if (fragments.every(fragment => text.includes(fragment))) {
-          return { kind: "expected", text };
-        }
-        if (fallbackFragments.length &&
-            fallbackFragments.every(fragment => text.includes(fragment))) {
-          return { kind: "fallback", text };
+        // Voice Studio may publish completion through a status node nested
+        // outside the panel's direct status slot. Match terminal text by content.
+        const statusNodes = [...root.querySelectorAll(".status, .bank-status")];
+        for (const [statusIndex, status] of statusNodes.entries()) {
+          const text = String(status.textContent || "").trim();
+          if (fragments.every(fragment => text.includes(fragment))) {
+            return {
+              kind: "expected",
+              text,
+              statusClass: String(status.className || ""),
+              statusIndex
+            };
+          }
+          if (fallbackFragments.length &&
+              fallbackFragments.every(fragment => text.includes(fragment))) {
+            return {
+              kind: "fallback",
+              text,
+              statusClass: String(status.className || ""),
+              statusIndex
+            };
+          }
         }
         return false;
       }, {
