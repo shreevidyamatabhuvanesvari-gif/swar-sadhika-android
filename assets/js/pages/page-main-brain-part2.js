@@ -1872,9 +1872,11 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         preventDefault() {}
       });
       await waitForUiIdle();
+      const statusChat = chat.textContent.slice(-1800);
       check("runtime-ui-status-request-dispatches-through-central-core",
-        chat.textContent.includes("Main App Foundation: ready") &&
-        controller.core.getStatus().moduleCount >= 4);
+        statusChat.includes("Main App Foundation: ready") &&
+        controller.core.getStatus().moduleCount >= 4,
+        "Core modules=" + controller.core.getStatus().moduleCount + "; chat tail=" + statusChat);
 
       input.value = "TTS खोलें";
       await form.dispatchEvent({
@@ -1883,9 +1885,11 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         preventDefault() {}
       });
       await waitForUiIdle();
+      const navigationChat = chat.textContent.slice(-1800);
       check("runtime-ui-navigation-reaches-main-app-bridge",
         app.navigations.includes("jump-text") &&
-        chat.textContent.includes("पाठ / TTS"));
+        navigationChat.includes("पाठ / TTS"),
+        "navigations=" + app.navigations.join(",") + "; chat tail=" + navigationChat);
 
       input.value = "मेरी स्मृति खोजें";
       await form.dispatchEvent({
@@ -1894,9 +1898,11 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         preventDefault() {}
       });
       await waitForUiIdle();
+      const memoryChat = chat.textContent.slice(-1800);
       check("runtime-memory-search-remains-default-deny",
-        chat.textContent.includes("स्मृति पढ़ने की अनुमति") &&
-        controllerStatus.core.localOnly === true);
+        memoryChat.includes("स्मृति पढ़ने की अनुमति") &&
+        controllerStatus.core.localOnly === true,
+        "chat tail=" + memoryChat);
 
       input.value = "मुझे क्वांटम फील्ड थ्योरी समझाइए";
       await form.dispatchEvent({
@@ -1905,8 +1911,10 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
         preventDefault() {}
       });
       await waitForUiIdle();
+      const knowledgeChat = chat.textContent.slice(-1800);
       check("runtime-unsupported-request-does-not-bypass-knowledge-permission",
-        chat.textContent.includes("स्थानीय ज्ञान पढ़ने की अनुमति"));
+        knowledgeChat.includes("स्थानीय ज्ञान पढ़ने की अनुमति"),
+        "chat tail=" + knowledgeChat);
     } else {
       check("runtime-ui-submit-traverses-reasoning-and-task-planner", false, "Chat form/input missing.");
       check("runtime-ui-status-request-dispatches-through-central-core", false, "Chat form/input missing.");
@@ -1926,10 +1934,14 @@ async function runMainBrainMountedRuntimeIntegrationTestPart2() {
     }
   }
 
+  const finalControllerStatus = controller ? await controller.getStatus() : null;
   check("runtime-disposes-controller-and-isolated-storage",
-    Boolean(controller && controller.getStatus().state === "disposed" &&
+    Boolean(controller && finalControllerStatus && finalControllerStatus.state === "disposed" &&
       storageFixture.isDisposed() &&
-      app.state.get(CONTROLLER_KEY) === undefined));
+      app.state.get(CONTROLLER_KEY) === undefined),
+    "controllerState=" + (finalControllerStatus && finalControllerStatus.state) +
+      "; storageDisposed=" + storageFixture.isDisposed() +
+      "; sharedStateCleared=" + (app.state.get(CONTROLLER_KEY) === undefined));
   return Object.freeze({
     status: checks.every(item => item.passed) ? "PASSED" : "FAILED",
     total: checks.length,
