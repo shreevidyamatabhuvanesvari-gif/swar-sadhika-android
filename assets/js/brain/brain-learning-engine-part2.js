@@ -216,7 +216,7 @@ function normalizeCandidateInput(input) {
     if (targets.size < 2) {
       fail("Neural Training Dataset में कम-से-कम दो अलग target labels आवश्यक हैं।", "INSUFFICIENT_TARGET_DIVERSITY");
     }
-  } else if (safe.modelTarget !== undefined) {
+  } else if (safe.modelTarget !== undefined && safe.modelTarget !== "") {
     fail("केवल neural-training Candidate में modelTarget दिया जा सकता है।", "UNEXPECTED_MODEL_TARGET");
   }
 
