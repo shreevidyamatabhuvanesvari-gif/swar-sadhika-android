@@ -627,7 +627,7 @@ async function runVoiceStudioBrowserAudit({ profileDirectory, origin }) {
     milestones.push("two-recorded-segments-resolved-and-crossfade-confirmed");
 
     await waitForPlaybackStatus([
-      "मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ 1 crossfade"
+      "मूल रिकॉर्डेड आवाज़ का गायन पूरा हुआ · 1 crossfade"
     ], "complete-recorded-playback");
     milestones.push("two-segment-original-recording-playback-completed-in-chromium");
 
