@@ -670,7 +670,12 @@ export function createBrainReasoningEnginePart2(options = {}) {
     if (typeof taskId !== "string" || !/^[a-z0-9][a-z0-9._-]{0,95}$/i.test(taskId)) {
       fail("Reasoning Task ID अमान्य है।", "INVALID_REASONING_TASK_ID");
     }
-    return core.runTask(BRAIN_REASONING_ENGINE_ID_PART2, normalizeInput(input), { id: taskId })
+    const normalized = normalizeInput(input);
+    const coreInput = {
+      text: normalized.text,
+      context: { messages: normalized.context }
+    };
+    return core.runTask(BRAIN_REASONING_ENGINE_ID_PART2, coreInput, { id: taskId })
       .then(result => result.output);
   }
 
@@ -686,6 +691,7 @@ export function createBrainReasoningEnginePart2(options = {}) {
       coreState: coreStatus && coreStatus.state || "unknown",
       activeTaskCount: activeRuns.size,
       mode: BRAIN_REASONING_ENGINE_MODE_PART2,
+      localOnly: true,
       symbolicEngine: Object.freeze({
         version: symbolicStatus.version,
         mode: symbolicStatus.mode,
@@ -916,6 +922,16 @@ export async function selfTest() {
       taskOutput.schema === "swar-sadhika.brain-reasoning-result" &&
       taskOutput.decision.kind === "respond");
 
+    const contextualTaskOutput = await engine.run({
+      text: "उसे खोलें",
+      context: { messages: [{ role: "user", content: "TTS खोलें" }] }
+    }, { id: "reasoning-selftest-context-run" });
+    check("core-run-preserves-normalized-conversation-context",
+      contextualTaskOutput.status === "dispatch-required" &&
+      contextualTaskOutput.decision.kind === "dispatch" &&
+      contextualTaskOutput.decision.skillInput.route === "jump-text" &&
+      contextualTaskOutput.context.reference === "resolved");
+
     let duplicateRejected = false;
     const duplicateCore = createTestCore();
     duplicateCore.registerModule({ id: BRAIN_REASONING_ENGINE_ID_PART2 });
@@ -927,7 +943,7 @@ export async function selfTest() {
 
     const diagnostics = engine.diagnostics();
     check("diagnostics-state-local-only-and-do-not-claim-neural-model",
-      diagnostics.localOnly === undefined &&
+      diagnostics.localOnly === true &&
       diagnostics.externalAiApi === false &&
       diagnostics.neuralModel === "not-installed" &&
       diagnostics.taskPlanner === "separate-module");
