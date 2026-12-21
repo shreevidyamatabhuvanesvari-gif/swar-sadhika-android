@@ -1208,13 +1208,15 @@ export async function mount(context) {
         false);
 
       try {
-        const granted = controller.core.getGrantedCapabilities();
+        const security = controller.integration.securityDiagnostics();
+        const granted = new Set(security && security.grantedCapabilities || []);
         if (granted.has("memory.read")) {
           const observations = await controller.listAutomaticObservations({ limit: 1 });
           automaticLearningCount.textContent = "संचित अनुभव: " + observations.total +
             " / " + (learningDiagnostics.automaticObservationLimit || 200);
         } else {
-          automaticLearningCount.textContent = "संचित अनुभव: गिनती देखने के लिए स्थानीय Memory Read अनुमति आवश्यक";
+          automaticLearningCount.textContent =
+            "संचित अनुभव: संख्या देखने के लिए Memory Read अनुमति दें";
         }
       } catch (learningError) {
         automaticLearningCount.textContent = "संचित अनुभव: अभी उपलब्ध नहीं";
