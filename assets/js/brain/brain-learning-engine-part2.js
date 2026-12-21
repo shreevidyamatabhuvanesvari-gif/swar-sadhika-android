@@ -11,7 +11,7 @@
 
 import { assertSafeBrainIdPart2, cloneSafeJsonPart2 } from "./brain-security-part2.js";
 
-export const BRAIN_LEARNING_VERSION_PART2 = "1.0.0";
+export const BRAIN_LEARNING_VERSION_PART2 = "1.1.0";
 export const BRAIN_LEARNING_READER_ID_PART2 = "learning.reader";
 export const BRAIN_LEARNING_WRITER_ID_PART2 = "learning.proposer";
 
@@ -29,6 +29,8 @@ const MAX_EXAMPLES = 256;
 const MAX_EXAMPLE_TEXT = 2048;
 const MAX_NOTE = 1200;
 const APPROVAL_TTL_MS = 60000;
+const LEARNING_WRITE_LOCK_PREFIX = "swar-sadhika.learning-write:";
+const LEARNING_WRITE_QUEUES = new Map();
 const SECRET_KEY_PATTERN = /(?:password|passwd|passphrase|secret|access.?token|refresh.?token|api.?key|private.?key|credential)/i;
 const ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,95}$/i;
 const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -51,6 +53,40 @@ export class BrainLearningErrorPart2 extends Error {
 
 function fail(message, code, details = null, cause = null) {
   throw new BrainLearningErrorPart2(message, code, details, cause);
+}
+
+function assertTaskActive(signal) {
+  if (!signal || signal.aborted) {
+    fail("Learning Task रद्द हुआ।", "TASK_ABORTED");
+  }
+}
+
+async function withLearningWriteLock(host, key, signal, operation) {
+  const lockName = LEARNING_WRITE_LOCK_PREFIX + key;
+  const lockManager = host && host.navigator && host.navigator.locks;
+  if (lockManager && typeof lockManager.request === "function") {
+    return lockManager.request(lockName, { mode: "exclusive", signal }, async () => {
+      assertTaskActive(signal);
+      return operation();
+    });
+  }
+
+  const previous = LEARNING_WRITE_QUEUES.get(lockName) || Promise.resolve();
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const queued = previous.catch(() => {}).then(() => gate);
+  LEARNING_WRITE_QUEUES.set(lockName, queued);
+  await previous.catch(() => {});
+
+  try {
+    assertTaskActive(signal);
+    return await operation();
+  } finally {
+    release();
+    if (LEARNING_WRITE_QUEUES.get(lockName) === queued) {
+      LEARNING_WRITE_QUEUES.delete(lockName);
+    }
+  }
 }
 
 function freezeSafe(value) {
@@ -449,62 +485,72 @@ export function createBrainLearningEnginePart2(options = {}) {
       risk: "high",
       capabilities: ["memory.read", "memory.write"],
       execute: async ({ memory, input, signal }) => {
-        if (signal.aborted) fail("Learning Write Task रद्द हुआ।", "TASK_ABORTED");
+        assertTaskActive(signal);
         if (!memory) fail("Core ने Capability-checked Memory Facade उपलब्ध नहीं कराया।", "MEMORY_FACADE_REQUIRED");
         consumeApproval(input.approvalId);
         if (input.operation === "propose") {
-          const all = await memory.listRecords({ limit: MAX_RECORDS });
-          const candidates = all.filter(item => item && item.schema === CANDIDATE_SCHEMA);
-          if (candidates.length >= MAX_RECORDS) fail("Learning Candidate storage सीमा पूरी हो गई।", "LEARNING_STORAGE_LIMIT");
           const normalized = normalizeCandidateInput(input.candidate);
-          const validation = validateCandidate(normalized);
-          if (validation.status !== "PASSED") {
-            fail("Learning Candidate की built-in validation विफल हुई।", "CANDIDATE_VALIDATION_FAILED", validation);
-          }
-          const now = Date.now();
-          const record = {
-            schema: CANDIDATE_SCHEMA,
-            id: makeId("learning-candidate", host, ++sequence),
-            ...normalized,
-            validation,
-            status: "proposed",
-            createdAt: now,
-            updatedAt: now,
-            provenance: "user-approved-local-learning-proposal",
-            activation: "not-activated"
-          };
-          await memory.putRecord(record);
-          return freezeSafe(record);
+          return withLearningWriteLock(host, "candidate-store", signal, async () => {
+            assertTaskActive(signal);
+            const all = await memory.listRecords({ limit: MAX_RECORDS });
+            assertTaskActive(signal);
+            const candidates = all.filter(item => item && item.schema === CANDIDATE_SCHEMA);
+            if (candidates.length >= MAX_RECORDS) fail("Learning Candidate storage सीमा पूरी हो गई।", "LEARNING_STORAGE_LIMIT");
+            const validation = validateCandidate(normalized);
+            if (validation.status !== "PASSED") {
+              fail("Learning Candidate की built-in validation विफल हुई।", "CANDIDATE_VALIDATION_FAILED", validation);
+            }
+            const now = Date.now();
+            const record = {
+              schema: CANDIDATE_SCHEMA,
+              id: makeId("learning-candidate", host, ++sequence),
+              ...normalized,
+              validation,
+              status: "proposed",
+              createdAt: now,
+              updatedAt: now,
+              provenance: "user-approved-local-learning-proposal",
+              activation: "not-activated"
+            };
+            assertTaskActive(signal);
+            await memory.putRecord(record);
+            return freezeSafe(record);
+          });
         }
         if (input.operation === "review") {
           assertSafeBrainIdPart2(input.candidateId, "Learning Candidate ID");
           if (input.decision !== "accepted" && input.decision !== "rejected") {
             fail("Review Decision accepted या rejected होना चाहिए।", "INVALID_REVIEW_DECISION");
           }
-          const all = await memory.listRecords({ limit: MAX_RECORDS });
-          const candidate = all.find(item => item && item.schema === CANDIDATE_SCHEMA && item.id === input.candidateId);
-          if (!candidate) fail("Review के लिए Learning Candidate नहीं मिला।", "LEARNING_CANDIDATE_NOT_FOUND");
-          if (!candidate.validation || candidate.validation.status !== "PASSED" ||
-              candidate.validation.failed !== 0) {
-            fail("Validation पास किए बिना Candidate को Review नहीं किया जा सकता।", "CANDIDATE_NOT_VALIDATED");
-          }
-          const reviews = all.filter(item => item && item.schema === REVIEW_SCHEMA &&
-            item.targetId === candidate.id);
-          if (reviews.length) fail("इस Candidate का Review पहले ही दर्ज है।", "LEARNING_ALREADY_REVIEWED");
-          const review = {
-            schema: REVIEW_SCHEMA,
-            id: makeId("learning-review", host, ++sequence),
-            targetId: candidate.id,
-            decision: input.decision,
-            note: input.note || "",
-            candidateVersion: candidate.afterVersion,
-            rollbackTarget: candidate.rollbackTarget,
-            createdAt: Date.now(),
-            provenance: "user-approved-learning-review",
-            activation: "not-activated"
-          };
-          await memory.putRecord(review);
-          return freezeSafe(review);
+          return withLearningWriteLock(host, "review:" + input.candidateId, signal, async () => {
+            assertTaskActive(signal);
+            const all = await memory.listRecords({ limit: MAX_RECORDS });
+            assertTaskActive(signal);
+            const candidate = all.find(item => item && item.schema === CANDIDATE_SCHEMA && item.id === input.candidateId);
+            if (!candidate) fail("Review के लिए Learning Candidate नहीं मिला।", "LEARNING_CANDIDATE_NOT_FOUND");
+            if (!candidate.validation || candidate.validation.status !== "PASSED" ||
+                candidate.validation.failed !== 0) {
+              fail("Validation पास किए बिना Candidate को Review नहीं किया जा सकता।", "CANDIDATE_NOT_VALIDATED");
+            }
+            const reviews = all.filter(item => item && item.schema === REVIEW_SCHEMA &&
+              item.targetId === candidate.id);
+            if (reviews.length) fail("इस Candidate का Review पहले ही दर्ज है।", "LEARNING_ALREADY_REVIEWED");
+            const review = {
+              schema: REVIEW_SCHEMA,
+              id: makeId("learning-review", host, ++sequence),
+              targetId: candidate.id,
+              decision: input.decision,
+              note: input.note || "",
+              candidateVersion: candidate.afterVersion,
+              rollbackTarget: candidate.rollbackTarget,
+              createdAt: Date.now(),
+              provenance: "user-approved-learning-review",
+              activation: "not-activated"
+            };
+            assertTaskActive(signal);
+            await memory.putRecord(review);
+            return freezeSafe(review);
+          });
         }
         fail("अज्ञात Learning Write Operation है।", "UNKNOWN_LEARNING_OPERATION");
       }
@@ -725,9 +771,13 @@ function createLearningTestCore() {
   const modules = new Map();
   const records = new Map();
   const grants = new Set();
+  const tasks = new Map();
+  const testHooks = { beforeListRecords: null };
   return {
     modules,
     records,
+    grants,
+    testHooks,
     getStatus: () => ({ state: "ready" }),
     registerModule(descriptor) {
       if (modules.has(descriptor.id)) fail("duplicate test module", "DUPLICATE_MODULE");
@@ -739,34 +789,49 @@ function createLearningTestCore() {
       for (const capability of capabilities) grants.add(capability);
       return capabilities.slice();
     },
-    cancelTask() { return false; },
+    cancelTask(taskId, reason = "cancelled") {
+      const controller = tasks.get(taskId);
+      if (!controller) return false;
+      if (!controller.signal.aborted) controller.abort(String(reason));
+      return true;
+    },
     async runTask(moduleId, input, options) {
       const module = modules.get(moduleId);
       if (!module) fail("test module missing", "MODULE_NOT_REGISTERED");
       const missing = module.capabilities.filter(capability => !grants.has(capability));
       if (missing.length) fail("test capability denied", "CAPABILITY_REQUIRED", { missingCapabilities: missing });
-      const memory = {
-        async getRecord(id) {
-          return records.has(id) ? freezeSafe(records.get(id)) : null;
-        },
-        async listRecords(options = {}) {
-          return [...records.values()].slice(0, options.limit || MAX_RECORDS).map(freezeSafe);
-        },
-        async putRecord(record) {
-          if (!record || typeof record.id !== "string") fail("invalid test record", "INVALID_RECORD");
-          if (records.has(record.id)) fail("duplicate test record", "STORAGE_KEY_CONFLICT");
-          records.set(record.id, cloneSafeJsonPart2(record));
-          return true;
-        }
-      };
-      const output = await module.execute({
-        taskId: options.id,
-        module: { id: moduleId },
-        input: freezeSafe(input),
-        signal: new AbortController().signal,
-        memory
-      });
-      return { taskId: options.id, status: "completed", output: freezeSafe(output) };
+      const controller = new AbortController();
+      tasks.set(options.id, controller);
+      try {
+        const memory = {
+          async getRecord(id) {
+            return records.has(id) ? freezeSafe(records.get(id)) : null;
+          },
+          async listRecords(options = {}) {
+            if (typeof testHooks.beforeListRecords === "function") {
+              await testHooks.beforeListRecords(options, controller.signal);
+            }
+            return [...records.values()].slice(0, options.limit || MAX_RECORDS).map(freezeSafe);
+          },
+          async putRecord(record) {
+            if (!record || typeof record.id !== "string") fail("invalid test record", "INVALID_RECORD");
+            if (records.has(record.id)) fail("duplicate test record", "STORAGE_KEY_CONFLICT");
+            records.set(record.id, cloneSafeJsonPart2(record));
+            return true;
+          }
+        };
+        const output = await module.execute({
+          taskId: options.id,
+          module: { id: moduleId },
+          input: freezeSafe(input),
+          signal: controller.signal,
+          memory
+        });
+        if (controller.signal.aborted) fail("test task aborted", "TASK_ABORTED");
+        return { taskId: options.id, status: "completed", output: freezeSafe(output) };
+      } finally {
+        tasks.delete(options.id);
+      }
     }
   };
 }
@@ -906,10 +971,53 @@ export async function selfTest() {
       neuralProposal.activation === "not-activated" &&
       engine.diagnostics().automaticModelWeightTraining === false);
 
-    const review = await engine.reviewCandidate(
-      proposal.id, "accepted", engine.issueWriteApproval(event), "Candidate प्रस्ताव स्वीकार किया गया।"
+    let resumeCancelledRead = null;
+    let markCancelledReadStarted = null;
+    const cancelledReadStarted = new Promise(resolve => { markCancelledReadStarted = resolve; });
+    fakeCore.testHooks.beforeListRecords = () => new Promise(resolve => {
+      resumeCancelledRead = resolve;
+      markCancelledReadStarted();
+    });
+    const cancelledCandidateTitle = "Cancellation guard regression candidate";
+    const pendingCancelledWrite = engine.proposeCandidate(
+      { ...experience, title: cancelledCandidateTitle },
+      engine.issueWriteApproval(event)
     );
+    const cancellationObserved = pendingCancelledWrite.then(
+      () => false,
+      error => error && error.code === "TASK_ABORTED"
+    );
+    await cancelledReadStarted;
+    const cancellationCountPromise = engine.cancelActiveTasks("learning-self-test-cancel");
+    resumeCancelledRead();
+    const cancellationCount = await cancellationCountPromise;
+    const cancellationRejectedWrite = await cancellationObserved;
+    fakeCore.testHooks.beforeListRecords = null;
+    const cancelledCandidatePersisted = [...fakeCore.records.values()].some(
+      record => record && record.schema === CANDIDATE_SCHEMA && record.title === cancelledCandidateTitle
+    );
+    check("cancelled-write-is-stopped-after-pending-storage-read",
+      cancellationCount === 1 && cancellationRejectedWrite && !cancelledCandidatePersisted);
+
+    const reviewAttempts = await Promise.allSettled([
+      engine.reviewCandidate(
+        proposal.id, "accepted", engine.issueWriteApproval(event), "Candidate प्रस्ताव स्वीकार किया गया।"
+      ),
+      engine.reviewCandidate(
+        proposal.id, "rejected", engine.issueWriteApproval(event), "समकालिक दूसरा Review।"
+      )
+    ]);
+    const reviewRecords = [...fakeCore.records.values()].filter(
+      record => record && record.schema === REVIEW_SCHEMA && record.targetId === proposal.id
+    );
+    const review = reviewAttempts[0].status === "fulfilled" ? reviewAttempts[0].value : null;
+    check("concurrent-reviews-are-serialized-to-one-append",
+      Boolean(review) && review.decision === "accepted" &&
+      reviewAttempts[1].status === "rejected" &&
+      reviewAttempts[1].reason && reviewAttempts[1].reason.code === "LEARNING_ALREADY_REVIEWED" &&
+      reviewRecords.length === 1);
     check("candidate-review-is-append-only-and-version-bound",
+      Boolean(review) &&
       review.schema === REVIEW_SCHEMA &&
       review.targetId === proposal.id &&
       review.candidateVersion === "1.0.1" &&
