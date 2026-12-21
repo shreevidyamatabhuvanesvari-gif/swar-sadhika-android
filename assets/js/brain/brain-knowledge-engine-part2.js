@@ -1,6 +1,6 @@
 /* Swar-Sadhika Nano Brain — Local Knowledge Engine Part 2. Local, provenance-aware, append-only knowledge records; no network, remote code, model inference or automatic fact verification. */
 import {assertSafeBrainIdPart2,cloneSafeJsonPart2} from "./brain-security-part2.js";
-export const BRAIN_KNOWLEDGE_VERSION_PART2="1.1.0";
+export const BRAIN_KNOWLEDGE_VERSION_PART2="1.2.0";
 const RECORD_SCHEMA="swar-sadhika.knowledge-record",REVIEW_SCHEMA="swar-sadhika.knowledge-review",READER="knowledge.reader",WRITER="knowledge.proposer",REVIEWER="knowledge.reviewer",MAX_SCAN=500,MAX_RESULTS=100,MAX_CONTENT=32768,MAX_TITLE=180,MAX_TAGS=24,MAX_SOURCE=512,APPROVAL_TTL=60000,TYPES=new Set(["shloka","mantra","stotra","richa","sutra","grammar","pronunciation","concept","historical-claim","other"]),SOURCE_KINDS=new Set(["primary","secondary","oral-tradition","user-supplied","unknown"]),SECRET_KEYS=/(?:password|passwd|passphrase|secret|access.?token|refresh.?token|api.?key|private.?key|credential)/i;
 export class BrainKnowledgeErrorPart2 extends Error{constructor(message,code="BRAIN_KNOWLEDGE_ERROR",details=null,cause=null){super(message);this.name="BrainKnowledgeErrorPart2";this.code=code;if(details)this.details=details;if(cause)this.cause=cause;}}
 function fail(message,code,details=null,cause=null){throw new BrainKnowledgeErrorPart2(message,code,details,cause);}
@@ -615,9 +615,24 @@ export async function selfTest(){
     check("proposed-knowledge-requires-explicit-search-option",
       proposalSearch.results.length===1&&proposalSearch.results[0].record.status==="proposed");
 
-    const reviewWithoutRead=await engine.review(
-      proposal.id,"accepted",engine.issueWriteApproval(new KnowledgeTestEventPart2("click"))
-    ).then(()=>false,error=>error.code==="CAPABILITY_REQUIRED");
+    let reviewWithoutRead=false,reviewPermissionEngine=null;
+    try{
+      const reviewPermissionCore=createTestCore();
+      reviewPermissionEngine=createBrainKnowledgeEnginePart2({core:reviewPermissionCore,host});
+      await reviewPermissionEngine.initialize();
+      reviewPermissionEngine.requestPermissions(
+        new KnowledgeTestEventPart2("click"),{propose:true}
+      );
+      const reviewPermissionProposal=await reviewPermissionEngine.propose(
+        record,reviewPermissionEngine.issueWriteApproval(new KnowledgeTestEventPart2("click"))
+      );
+      reviewWithoutRead=await reviewPermissionEngine.review(
+        reviewPermissionProposal.id,"accepted",
+        reviewPermissionEngine.issueWriteApproval(new KnowledgeTestEventPart2("click"))
+      ).then(()=>false,error=>error.code==="CAPABILITY_REQUIRED");
+    }finally{
+      if(reviewPermissionEngine)await reviewPermissionEngine.dispose();
+    }
     check("review-requires-separate-memory-read-permission",reviewWithoutRead);
 
     engine.requestPermissions(new KnowledgeTestEventPart2("click"),{review:true});
