@@ -287,6 +287,7 @@ export function createBrainModelRuntimePart2(options = {}) {
 
   function ensureUsable() {
     if (state === "disposing" || state === "disposed") fail("Model Runtime बंद हो चुका है।", "MODEL_RUNTIME_DISPOSED");
+    if (state === "dispose-failed") fail("पिछली Runtime cleanup अधूरी रही; पहले dispose() दोबारा चलाएँ।", "MODEL_RUNTIME_CLEANUP_REQUIRED");
   }
   function ensureReady() {
     ensureUsable();
@@ -687,7 +688,7 @@ export function createBrainModelRuntimePart2(options = {}) {
     if (disposePromise) return disposePromise;
     if (state === "disposed") return false;
     state = "disposing";
-    disposePromise = (async () => {
+    const pendingDispose = Promise.resolve().then(async () => {
       if (activeLoadController) {
         try { activeLoadController.abort("runtime-disposed"); } catch (_) { activeLoadController.abort(); }
       }
@@ -700,21 +701,31 @@ export function createBrainModelRuntimePart2(options = {}) {
         if (inference.promise) { try { await inference.promise; } catch (_) {} }
       }
       let firstError = null;
+      let backendReleased = !loaded || !backend;
       if (backend && loaded) {
-        try { await backend.unload(); } catch (error) { firstError = error; }
+        try {
+          await backend.unload();
+          backendReleased = true;
+        } catch (error) {
+          firstError = error;
+        }
       }
-      loaded = null;
+      if (backendReleased) loaded = null;
       try { unregisterCoreModule(); } catch (error) { if (!firstError) firstError = error; }
-      state = "disposed";
       if (firstError) {
+        state = "dispose-failed";
         lastError = safeError(firstError);
-        disposePromise = null;
         throw new BrainModelRuntimeErrorPart2("Model Runtime disposal में cleanup विफल हुआ।", "MODEL_RUNTIME_DISPOSE_FAILED", null, false, firstError);
       }
-      disposePromise = null;
+      state = "disposed";
       return true;
-    })();
-    return disposePromise;
+    });
+    disposePromise = pendingDispose;
+    try {
+      return await pendingDispose;
+    } finally {
+      if (disposePromise === pendingDispose) disposePromise = null;
+    }
   }
 
   return Object.freeze({
