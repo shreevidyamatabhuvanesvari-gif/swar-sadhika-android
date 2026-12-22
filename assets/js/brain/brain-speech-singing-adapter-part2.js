@@ -385,6 +385,7 @@ export function createBrainSpeechSingingAdapterPart2(options = {}) {
   let lastError = null;
   let lastResult = null;
   let registeredCore = null;
+  let registeredCoreModuleId = null;
   let registrationInProgress = false;
   let disposePromise = null;
 
@@ -620,29 +621,59 @@ export function createBrainSpeechSingingAdapterPart2(options = {}) {
     });
   }
 
+  function createCorePreparationSkillDescriptor() {
+    ensureUsable();
+    return Object.freeze({
+      id: BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2 + ".prepare",
+      title: "स्थानीय संस्कृत G2P और गायन योजना तैयार करें",
+      version: BRAIN_SPEECH_SINGING_ADAPTER_VERSION_PART2,
+      risk: "low",
+      capabilities: Object.freeze([]),
+      enabled: true,
+      execute: async taskContext => {
+        if (!taskContext || !isPlainObject(taskContext.input)) {
+          fail("Core preparation input अमान्य है।", "INVALID_SKILL_INPUT");
+        }
+        const input = taskContext.input;
+        const allowed = new Set([
+          "text", "melody", "baseFrequency", "tempo", "noteDurationMs",
+          "shakha", "patha", "allowContextSensitive"
+        ]);
+        if (Object.keys(input).some(key => !allowed.has(key))) {
+          fail("Core preparation input में अज्ञात property मिली।", "UNKNOWN_SKILL_INPUT_PROPERTY");
+        }
+        checkAbort(taskContext.signal);
+        return prepare(input.text, input);
+      }
+    });
+  }
+
   function registerWithCore(core) {
     ensureUsable();
     if (!core || typeof core.registerModule !== "function" ||
         typeof core.unregisterModule !== "function") {
       fail("वास्तविक Brain Core का register/unregister contract आवश्यक है।", "BRAIN_CORE_REQUIRED");
     }
-    if (!backend) fail("Core Skill पंजीकृत करने से पहले वास्तविक स्थानीय Singing Backend configure करें।", "SINGING_BACKEND_NOT_CONFIGURED");
+    const descriptor = backend ? createCoreSkillDescriptor() : createCorePreparationSkillDescriptor();
     if (registeredCore || registrationInProgress) fail("यह Adapter पहले से Brain Core में पंजीकृत या register हो रहा है।", "CORE_REGISTRATION_DUPLICATE");
-    const descriptor = createCoreSkillDescriptor();
     // Publish the Core reference before registerModule: Core emits its lifecycle
     // event synchronously, and a listener may dispose this adapter re-entrantly.
     registeredCore = core;
+    registeredCoreModuleId = descriptor.id;
     registrationInProgress = true;
     try {
       const result = core.registerModule(descriptor);
       if (disposed || state === "disposing" || state === "disposed") {
-        try { core.unregisterModule(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2); } catch (_) {}
+        try { core.unregisterModule(descriptor.id); } catch (_) {}
+        registeredCore = null;
+        registeredCoreModuleId = null;
         fail("Core registration के दौरान Adapter बंद कर दिया गया।", "ADAPTER_DISPOSED");
       }
       return result;
     } catch (error) {
-      try { core.unregisterModule(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2); } catch (_) {}
+      try { core.unregisterModule(descriptor.id); } catch (_) {}
       registeredCore = null;
+      registeredCoreModuleId = null;
       if (error instanceof BrainSpeechSingingErrorPart2) throw error;
       throw new BrainSpeechSingingErrorPart2("Speech/Singing Skill Core में register नहीं हो सका।",
         "CORE_REGISTRATION_FAILED", null, error);
@@ -663,6 +694,7 @@ export function createBrainSpeechSingingAdapterPart2(options = {}) {
       backendId: manifest ? manifest.id : null,
       modelId: manifest ? manifest.model.id : null,
       voiceCount: voices.length,
+      coreRegistration: registeredCoreModuleId ? Object.freeze({ moduleId: registeredCoreModuleId, mode: backend ? "singing" : "preparation-only" }) : null,
       pcmPlayer: player.getStatus(),
       ttsEngineVersion: ttsEngine.version || null,
       singingAvailable: Boolean(backend && state === "ready"),
@@ -677,13 +709,15 @@ export function createBrainSpeechSingingAdapterPart2(options = {}) {
     state = "disposing";
     disposePromise = (async () => {
       const core = registeredCore;
+      const coreModuleId = registeredCoreModuleId;
       registeredCore = null;
+      registeredCoreModuleId = null;
       if (active) {
         try { await stop("adapter-disposed"); } catch (_) {}
       }
       disposed = true;
       if (core) {
-        try { core.unregisterModule(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2); } catch (_) {}
+        try { core.unregisterModule(coreModuleId); } catch (_) {}
       }
       await player.dispose();
       if (options.disposeBackendOnDispose === true && backend) await backend.dispose();
@@ -801,6 +835,26 @@ export async function selfTest() {
       },
       unregisterModule(id) { return coreModules.delete(id); }
     };
+    const preparationModules = new Map();
+    const preparationCore = {
+      registerModule(descriptor) { preparationModules.set(descriptor.id, descriptor); return { id: descriptor.id }; },
+      unregisterModule(id) { return preparationModules.delete(id); }
+    };
+    const preparationAdapter = createBrainSpeechSingingAdapterPart2({ target: {}, ttsEngine, planner });
+    preparationAdapter.registerWithCore(preparationCore);
+    const preparationSkill = preparationModules.get(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2 + ".prepare");
+    const preparationResult = await preparationSkill.execute({
+      input: { text },
+      signal: new AbortController().signal
+    });
+    add("core-can-register-local-pronunciation-and-melody-preparation-without-neural-backend",
+      preparationResult.schema === "swar-sadhika.singing-request" &&
+      preparationAdapter.getStatus().singingAvailable === false &&
+      preparationAdapter.getStatus().coreRegistration.mode === "preparation-only");
+    await preparationAdapter.dispose();
+    add("preparation-only-core-skill-is-unregistered-on-dispose",
+      preparationModules.size === 0 && preparationAdapter.getStatus().state === "disposed");
+
     const registrationAdapter = createBrainSpeechSingingAdapterPart2({ target: {}, ttsEngine, planner });
     registrationAdapter.configureBackend({
       id: "local-test-backend",
@@ -879,7 +933,7 @@ export async function mount(context = {}) {
     disposePlannerOnDispose: ownsPlanner
   });
   let coreRegistration = null;
-  if (context.core && context.singingBackend) coreRegistration = adapter.registerWithCore(context.core);
+  if (context.core) coreRegistration = adapter.registerWithCore(context.core);
   const initialize = context.preload === true ? adapter.initialize() : Promise.resolve(adapter.getStatus());
   return Object.freeze({
     adapter,
