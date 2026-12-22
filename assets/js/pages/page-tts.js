@@ -3,6 +3,7 @@
  * speech text may be submitted to the local Native Speech Synthesis backend.
  */
 import { createTtsEngine } from "../tts/tts-engine.js";
+import { getOrCreateMainBrainControllerPart2 } from "./page-main-brain-part2.js";
 
 export async function mount(context) {
   if (!context || !context.root || !context.document) {
@@ -240,7 +241,10 @@ export async function mount(context) {
     currentSpeech: null,
     readingContext: null,
     unsubscribeSpeechPreparation: null,
-    fullscreenPlayback: false
+    fullscreenPlayback: false,
+    brainController: null,
+    brainSkillRegistered: false,
+    brainSkillTaskPromises: new Map()
   };
 
   const FEMALE_HINTS = [
@@ -1051,6 +1055,11 @@ export async function mount(context) {
     setLine("");
     setStatus(message, warning);
     updateButtons();
+    const resolvePlayback = state.resolvePlaybackCompletion;
+    state.resolvePlaybackCompletion = null;
+    if (typeof resolvePlayback === "function") {
+      resolvePlayback(Object.freeze({ status: warning ? "warning" : "completed", message: String(message) }));
+    }
     if (wasFullscreenPlayback) {
       doc.dispatchEvent(new win.CustomEvent("swar-sadhika:fullscreen-tts-finished", {
         detail: { message: String(message), warning: Boolean(warning) }
@@ -1139,7 +1148,7 @@ export async function mount(context) {
     }
   }
 
-  async function startReading() {
+  async function startReading(options = {}) {
     const reportFullscreenStartFailure = message => {
       if (!state.fullscreenPlayback) return;
       state.fullscreenPlayback = false;
@@ -1204,11 +1213,16 @@ export async function mount(context) {
     state.userPaused = false;
     state.navigationPaused = false;
     state.waitingForNext = false;
+    const completion = options && options.waitForCompletion === true
+      ? new Promise(resolve => { state.resolvePlaybackCompletion = resolve; })
+      : null;
     updateButtons();
     if (state.fullscreenPlayback) {
       doc.dispatchEvent(new win.CustomEvent("swar-sadhika:fullscreen-tts-started"));
     }
     void speakNext(generation);
+    if (completion) return await completion;
+    return Object.freeze({ status: "started", generation });
   }
 
   async function pauseReading() {
@@ -1375,6 +1389,99 @@ export async function mount(context) {
     }
   }
 
+
+  function createBrainTtsSkillDescriptor() {
+    return Object.freeze({
+      id: "tts.page-speak",
+      title: "Compiler-backed local Sanskrit and Hindi TTS Page",
+      version: "1.0.0",
+      risk: "medium",
+      capabilities: Object.freeze(["tts.speak"]),
+      enabled: state.engineReady && state.voiceEntries.some(item => item.voice && item.voice.localService === true),
+      execute: async taskContext => {
+        if (!taskContext || !taskContext.input || typeof taskContext.input.text !== "string") {
+          throw new TypeError("Brain TTS Skill को पाठ देना आवश्यक है।");
+        }
+        const requestedText = taskContext.input.text.normalize("NFC").trim();
+        if (!requestedText || Array.from(requestedText).length > 20000) {
+          throw new Error("Brain TTS पाठ खाली है या 20,000 अक्षरों की सीमा से अधिक है।");
+        }
+        if (state.destroyed || !state.engineReady ||
+            !state.voiceEntries.some(item => item.voice && item.voice.localService === true)) {
+          throw new Error("स्थानीय TTS Engine या Voice अभी उपलब्ध नहीं है।");
+        }
+        if (state.active || state.calibrationTesting) {
+          throw new Error("TTS Page पहले से वाचन या Voice Calibration कर रहा है। पहले वर्तमान कार्य समाप्त करें।");
+        }
+        if (taskContext.signal && taskContext.signal.aborted) {
+          throw new Error("Brain TTS Task शुरू होने से पहले रद्द हुआ।");
+        }
+        ui.input.value = requestedText;
+        analyzeCurrentText();
+        const taskId = String(taskContext.taskId || "tts-task");
+        const running = (async () => {
+          const result = await startReading({ waitForCompletion: true });
+          if (taskContext.signal && taskContext.signal.aborted) {
+            throw new Error("Brain TTS वाचन रद्द किया गया।");
+          }
+          if (!result || result.status !== "completed") {
+            throw new Error(result && result.message || "Native TTS वाचन सफलतापूर्वक पूरा नहीं हुआ।");
+          }
+          return Object.freeze({
+            status: "completed",
+            page: "jump-text",
+            backend: "existing-local-native-tts",
+            compilerPipeline: "existing-tts-engine",
+            message: result.message
+          });
+        })();
+        state.brainSkillTaskPromises.set(taskId, running);
+        try { return await running; }
+        finally { state.brainSkillTaskPromises.delete(taskId); }
+      }
+    });
+  }
+
+  async function connectTtsToMainBrain() {
+    if (!context.app || typeof context.navigate !== "function" || !state.engineReady ||
+        !state.voiceEntries.some(item => item.voice && item.voice.localService === true)) {
+      return Object.freeze({ registered: false, reason: "local-tts-not-ready" });
+    }
+    const controller = getOrCreateMainBrainControllerPart2({
+      app: context.app,
+      host: win,
+      navigate: context.navigate
+    });
+    await controller.initialize();
+    const descriptor = createBrainTtsSkillDescriptor();
+    if (!descriptor.enabled) return Object.freeze({ registered: false, reason: "local-tts-not-ready" });
+    const existing = controller.core.listModules().some(item => item.id === descriptor.id);
+    if (existing) {
+      throw new Error("TTS Skill पहले से Core में पंजीकृत है; duplicate registration रोका गया।");
+    }
+    const registration = controller.core.registerModule(descriptor);
+    state.brainController = controller;
+    state.brainSkillRegistered = registration.id === descriptor.id;
+    return Object.freeze({ registered: state.brainSkillRegistered, moduleId: registration.id });
+  }
+
+  async function disconnectTtsFromMainBrain() {
+    const controller = state.brainController;
+    if (!controller || !state.brainSkillRegistered) return;
+    const core = controller.core;
+    for (const taskId of state.brainSkillTaskPromises.keys()) {
+      try { core.cancelTask(taskId, "tts-page-unmount"); } catch (_) {}
+    }
+    if (state.active || state.calibrationTesting) {
+      try { await stopReading(); } catch (_) {}
+    }
+    const pending = Array.from(state.brainSkillTaskPromises.values());
+    if (pending.length) await Promise.allSettled(pending);
+    try { core.unregisterModule("tts.page-speak"); } catch (_) {}
+    state.brainSkillRegistered = false;
+    state.brainController = null;
+  }
+
   async function onHide() {
     if (state.destroyed) return;
     if (state.calibrationTesting) {
@@ -1428,6 +1535,7 @@ export async function mount(context) {
 
   async function unmount() {
     if (state.destroyed) return;
+    await disconnectTtsFromMainBrain();
     state.destroyed = true;
     state.generation += 1;
     state.voiceRefreshSequence += 1;
@@ -1617,6 +1725,16 @@ export async function mount(context) {
       if (!state.pronunciationReady) {
         setStatus("Analyzer/Compiler Self-Test सफल नहीं है। सुरक्षित रूप से मूल-पाठ Native TTS उपलब्ध रहेगा; Lexicon परिवर्तन लागू नहीं होंगे।", true);
       }
+      try {
+        const brainConnection = await connectTtsToMainBrain();
+        if (brainConnection.registered) {
+          setStatus("स्थानीय TTS तैयार है और Main Brain Core में tts.page-speak Skill पंजीकृत है। Brain से वाचन के लिए tts.speak अनुमति आवश्यक होगी।");
+        }
+      } catch (brainError) {
+        if (win.console && typeof win.console.warn === "function") {
+          win.console.warn("[Swar-Sadhika TTS] Main Brain Skill registration unavailable", brainError);
+        }
+      }
     }
   } catch (error) {
     if (!state.destroyed) {
@@ -1628,5 +1746,17 @@ export async function mount(context) {
     }
   }
 
-  return Object.freeze({ onShow, onHide, unmount });
+  return Object.freeze({
+    onShow,
+    onHide,
+    unmount,
+    getBrainIntegrationStatus() {
+      return Object.freeze({
+        registered: state.brainSkillRegistered,
+        moduleId: state.brainSkillRegistered ? "tts.page-speak" : null,
+        engineReady: state.engineReady,
+        localVoiceCount: state.voiceEntries.filter(item => item.voice && item.voice.localService === true).length
+      });
+    }
+  });
 }
