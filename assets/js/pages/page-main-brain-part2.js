@@ -289,9 +289,9 @@ function formatNumber(value, host = globalThis) {
 function parseTtsRequest(rawText) {
   const source = safeString(rawText, MAX_INPUT_CHARS);
   const patterns = [
-    /^(?:कृपया\\s*)?(?:(?:इसे|इस\\s+(?:मंत्र|श्लोक|पाठ)\\s+को)\\s+)?(?:पढ़कर\\s+)?(?:सुनाओ|सुनाइए|सुनाएँ|पढ़ो|पढ़िए)\\s*[:：-]\\s*([\\s\\S]*)$/iu,
-    /^(?:कृपया\\s*)?(?:read\\s+aloud|read\\s+this\\s+aloud|recite|speak)\\s*[:：-]\\s*([\\s\\S]*)$/iu,
-    /^([\\s\\S]+?)\\s+(?:इसे\\s+)?(?:पढ़कर\\s+सुनाओ|पढ़कर\\s+सुनाइए|पढ़कर\\s+सुनाएँ|वाचकर\\s+सुनाओ|read\\s+aloud|recite\\s+aloud)[.!?।]*$/iu
+    /^(?:कृपया\s*)?(?:(?:इसे|इस\s+(?:मंत्र|श्लोक|पाठ)\s+को)\s+)?(?:पढ़कर\s+)?(?:सुनाओ|सुनाइए|सुनाएँ|पढ़ो|पढ़िए)\s*[:：-]\s*([\s\S]*)$/iu,
+    /^(?:कृपया\s*)?(?:read\s+aloud|read\s+this\s+aloud|recite|speak)\s*[:：-]\s*([\s\S]*)$/iu,
+    /^([\s\S]+?)\s+(?:इसे\s+)?(?:पढ़कर\s+सुनाओ|पढ़कर\s+सुनाइए|पढ़कर\s+सुनाएँ|वाचकर\s+सुनाओ|read\s+aloud|recite\s+aloud)[.!?।]*$/iu
   ];
   for (const pattern of patterns) {
     const match = source.match(pattern);
@@ -737,6 +737,7 @@ function createMainBrainControllerPart2(options = {}) {
         }))
       : [];
     const ttsRequest = parseTtsRequest(text);
+    let openedTtsPageForRequest = false;
     let reasoningResult;
     if (ttsRequest) {
       if (!ttsRequest.text) {
@@ -766,7 +767,6 @@ function createMainBrainControllerPart2(options = {}) {
         }
       }
 
-      let openedTtsPageForRequest = false;
       let ttsModule = core.listModules().find(item => item.id === MAIN_BRAIN_TTS_SKILL_ID_PART2);
       if (!ttsModule) {
         try {
