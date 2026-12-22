@@ -276,7 +276,9 @@ export function createBrainModelRuntimePart2(options = {}) {
   let manifest = null;
   let loaded = null;
   let moduleRegistered = false;
+  let diagnosticsModuleRegistered = false;
   let registrationInProgress = false;
+  let initializationPromise = null;
   let activeInference = null;
   let activeLoadController = null;
   let loadPromise = null;
@@ -356,6 +358,83 @@ export function createBrainModelRuntimePart2(options = {}) {
         });
       }
     });
+  }
+  function createCoreDiagnosticsDescriptor() {
+    return Object.freeze({
+      id: BRAIN_MODEL_RUNTIME_ID_PART2 + ".diagnostics",
+      title: "Local Model Runtime availability and diagnostics",
+      version: BRAIN_MODEL_RUNTIME_VERSION_PART2,
+      risk: "low",
+      capabilities: Object.freeze([]),
+      enabled: true,
+      execute: async taskContext => {
+        if (taskContext && taskContext.input !== undefined &&
+            !isPlainObject(taskContext.input)) {
+          fail("Runtime diagnostics input साधारण Object होना चाहिए।", "INVALID_RUNTIME_DIAGNOSTICS_INPUT");
+        }
+        return diagnostics();
+      }
+    });
+  }
+  function registerDiagnosticsModule() {
+    if (diagnosticsModuleRegistered) return false;
+    const moduleId = BRAIN_MODEL_RUNTIME_ID_PART2 + ".diagnostics";
+    const existingModules = core.listModules();
+    if (!Array.isArray(existingModules)) {
+      fail("Central Core की Module Registry पढ़ी नहीं जा सकी।", "CORE_MODULE_REGISTRY_UNAVAILABLE");
+    }
+    if (existingModules.some(item => item && item.id === moduleId)) {
+      fail("Model Runtime diagnostics Module ID पहले से किसी अन्य module के पास है.",
+        "MODEL_RUNTIME_DIAGNOSTICS_MODULE_CONFLICT");
+    }
+    let registeredByThisRuntime = false;
+    try {
+      core.registerModule(createCoreDiagnosticsDescriptor());
+      registeredByThisRuntime = true;
+      if (state === "disposing" || state === "disposed") {
+        try { core.unregisterModule(moduleId); } catch (_) {}
+        fail("Diagnostics registration के दौरान Model Runtime बंद हुआ।", "MODEL_RUNTIME_DISPOSED");
+      }
+      diagnosticsModuleRegistered = true;
+      return true;
+    } catch (error) {
+      if (registeredByThisRuntime) {
+        try { core.unregisterModule(moduleId); } catch (_) {}
+      }
+      diagnosticsModuleRegistered = false;
+      throw error;
+    }
+  }
+  function unregisterDiagnosticsModule() {
+    if (!diagnosticsModuleRegistered) return false;
+    const moduleId = BRAIN_MODEL_RUNTIME_ID_PART2 + ".diagnostics";
+    const removed = core.unregisterModule(moduleId);
+    const remaining = core.listModules();
+    if (!Array.isArray(remaining)) {
+      fail("Core Registry diagnostics cleanup के बाद सत्यापित नहीं हो सकी।",
+        "CORE_MODULE_REGISTRY_UNAVAILABLE");
+    }
+    diagnosticsModuleRegistered = remaining.some(item => item && item.id === moduleId);
+    if (diagnosticsModuleRegistered) {
+      fail("Runtime diagnostics Module Core Registry से हटाया नहीं जा सका।",
+        "CORE_DIAGNOSTICS_UNREGISTER_FAILED");
+    }
+    return removed;
+  }
+  function initialize() {
+    ensureUsable();
+    if (diagnosticsModuleRegistered) return Promise.resolve(diagnostics());
+    if (initializationPromise) return initializationPromise;
+    initializationPromise = Promise.resolve().then(() => {
+      ensureUsable();
+      registerDiagnosticsModule();
+      return diagnostics();
+    }).catch(error => {
+      lastError = safeError(error);
+      initializationPromise = null;
+      throw error;
+    });
+    return initializationPromise;
   }
   function registerCoreModule() {
     if (moduleRegistered) return false;
@@ -674,6 +753,8 @@ export function createBrainModelRuntimePart2(options = {}) {
       modelLoaded: Boolean(loaded),
       loadedModel: loaded,
       moduleRegistered,
+      diagnosticsModuleRegistered,
+      initialized: diagnosticsModuleRegistered,
       registrationInProgress,
       activeInference: activeInference ? activeInference.id : null,
       assetCount: manifest ? manifest.assets.length : 0,
@@ -712,6 +793,7 @@ export function createBrainModelRuntimePart2(options = {}) {
       }
       if (backendReleased) loaded = null;
       try { unregisterCoreModule(); } catch (error) { if (!firstError) firstError = error; }
+      try { unregisterDiagnosticsModule(); } catch (error) { if (!firstError) firstError = error; }
       if (firstError) {
         state = "dispose-failed";
         lastError = safeError(firstError);
@@ -731,6 +813,7 @@ export function createBrainModelRuntimePart2(options = {}) {
   return Object.freeze({
     version: BRAIN_MODEL_RUNTIME_VERSION_PART2,
     id: BRAIN_MODEL_RUNTIME_ID_PART2,
+    initialize,
     configureModel,
     configureBackend,
     loadModel,
@@ -824,6 +907,21 @@ export async function selfTest() {
       diagnostics() { return { localOnly: true }; }
     };
     runtime = createBrainModelRuntimePart2({ core, host: globalThis, deviceProvider });
+    const initializedDiagnostics = await runtime.initialize();
+    const statusModuleId = BRAIN_MODEL_RUNTIME_ID_PART2 + ".diagnostics";
+    const statusModule = modules.get(statusModuleId);
+    const coreStatus = await core.runTask(statusModuleId, {});
+    check("runtime-initialization-registers-a-low-risk-core-diagnostics-skill",
+      initializedDiagnostics.initialized === true &&
+      initializedDiagnostics.diagnosticsModuleRegistered === true &&
+      Boolean(statusModule) && statusModule.risk === "low" &&
+      statusModule.capabilities.length === 0 &&
+      coreStatus.state === "unconfigured" &&
+      coreStatus.inferenceAvailable === false);
+    const repeatedInitialization = await runtime.initialize();
+    check("runtime-initialization-is-idempotent",
+      repeatedInitialization.diagnosticsModuleRegistered === true &&
+      modules.get(statusModuleId) === statusModule);
     const initial = runtime.diagnostics();
     check("runtime-starts-without-fabricated-model-or-inference",
       initial.state === "unconfigured" && !initial.backendConfigured &&
@@ -1046,7 +1144,8 @@ export async function selfTest() {
       firstDisposeResult === true &&
       terminalDiagnostics.state === "disposed" &&
       secondDisposeResult === false &&
-      !runtimeModuleRemains);
+      !runtimeModuleRemains &&
+      !modules.has(BRAIN_MODEL_RUNTIME_ID_PART2 + ".diagnostics"));
   } catch (error) {
     checks.push({
       id: "model-runtime-self-test-unexpected-error",
