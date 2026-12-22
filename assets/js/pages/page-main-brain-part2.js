@@ -17,9 +17,14 @@ import { BRAIN_REASONING_ENGINE_ID_PART2, createBrainReasoningEnginePart2 } from
 import { createBrainTaskPlannerPart2 } from "../brain/brain-task-planner-part2.js";
 import { createBrainMediaLearningAdapterPart2 } from "../brain/brain-media-learning-adapter-part2.js";
 import { createBrainModelRuntimePart2 } from "../brain/brain-model-runtime-part2.js";
+import {
+  BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2,
+  mount as mountBrainSpeechSingingAdapterPart2
+} from "../brain/brain-speech-singing-adapter-part2.js";
 
-export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.6.1";
+export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.7.1";
 const MAIN_BRAIN_TTS_SKILL_ID_PART2 = "tts.page-speak";
+const MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2 = BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2 + ".prepare";
 export const MAIN_BRAIN_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
 
 const CONTROLLER_KEY = "brain.main-controller.part2";
@@ -305,10 +310,18 @@ function parseTtsRequest(rawText) {
   return null;
 }
 
+function parseSingingPreparationRequest(rawText) {
+  const source = safeString(rawText, MAX_INPUT_CHARS);
+  const match = source.match(/^(?:गायन(?:\s+की)?\s+योजना(?:\s+(?:बनाइए|बनाएं|तैयार\s+करें))?|prepare\s+singing\s+plan)\s*[:：-]\s*([\s\S]*)$/iu);
+  if (!match) return null;
+  return Object.freeze({ matched: true, text: safeString(match[1] || "", 20000) });
+}
+
 function classifyRequest(rawText) {
   const text = safeString(rawText);
   const normalized = normalizeQuery(text);
   if (!text) return { intent: "empty", confidence: 1, route: null, expression: null };
+  if (parseSingingPreparationRequest(text)) return { intent: "singing-prepare", confidence: 0.99, route: null, expression: null };
   if (GREETING_PATTERN.test(normalized)) return { intent: "greeting", confidence: 1, route: null, expression: null };
   if (HELP_PATTERN.test(normalized)) return { intent: "help", confidence: 0.98, route: null, expression: null };
   if (IDENTITY_PATTERN.test(normalized)) return { intent: "identity", confidence: 0.99, route: null, expression: null };
@@ -332,8 +345,31 @@ const MAIN_BRAIN_PLANNER_DISPATCH_SKILLS = new Set([
   "main-brain.app-navigation",
   "main-brain.memory-search",
   "main-brain.knowledge-search",
-  MAIN_BRAIN_TTS_SKILL_ID_PART2
+  MAIN_BRAIN_TTS_SKILL_ID_PART2,
+  MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2
 ]);
+
+function validateSingingPreparationReasoningResult(reasoningResult, expectedText) {
+  const decision = reasoningResult && reasoningResult.decision;
+  const skillInput = decision && decision.skillInput;
+  const validation = decision && decision.validation;
+  if (!reasoningResult ||
+      reasoningResult.schema !== "swar-sadhika.brain-reasoning-result" ||
+      reasoningResult.schemaVersion !== 1 ||
+      reasoningResult.status !== "dispatch-required" ||
+      reasoningResult.intent !== "singing-prepare" ||
+      !decision || decision.kind !== "dispatch" ||
+      decision.requiredSkill !== MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2 ||
+      !validation || validation.valid !== true ||
+      !skillInput || typeof skillInput !== "object" || Array.isArray(skillInput) ||
+      Object.keys(skillInput).length !== 1 ||
+      typeof expectedText !== "string" || !expectedText.trim() ||
+      Array.from(expectedText).length > MAX_INPUT_CHARS ||
+      skillInput.text !== expectedText) {
+    throw new Error("गायन-योजना आदेश को Main Brain के वास्तविक Reasoning Engine ने सत्यापित नहीं किया।");
+  }
+  return reasoningResult;
+}
 
 function buildPlannerRequest(rawText, reasoningResult, modules) {
   if (!reasoningResult || reasoningResult.schema !== "swar-sadhika.brain-reasoning-result" ||
@@ -572,6 +608,8 @@ function createMainBrainControllerPart2(options = {}) {
   const modelRuntime = createBrainModelRuntimePart2({ core, host });
   const reasoning = createBrainReasoningEnginePart2({ core, host });
   const planner = createBrainTaskPlannerPart2({ core, host });
+  let speechSingingMount = null;
+  let speechSingingIntegrationError = null;
   let learningCaptureEnabled = false;
   let learningExperienceSequence = 0;
 
@@ -587,6 +625,37 @@ function createMainBrainControllerPart2(options = {}) {
       throw new Error("यह Main Brain Route allowlist में उपलब्ध नहीं है।");
     }
     return route;
+  }
+
+  function getSpeechSingingStatus() {
+    return Object.freeze({
+      integrated: Boolean(speechSingingMount),
+      skillId: speechSingingMount ? MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2 : null,
+      adapter: speechSingingMount ? speechSingingMount.adapter.getStatus() : null,
+      integrationError: speechSingingIntegrationError
+    });
+  }
+
+  async function initializeSpeechSingingAdapter() {
+    if (speechSingingMount) return getSpeechSingingStatus();
+    let pendingMount = null;
+    try {
+      pendingMount = await mountBrainSpeechSingingAdapterPart2({ target: host, core, preload: false });
+      speechSingingMount = pendingMount;
+      await pendingMount.initialize;
+      const registered = core.listModules().some(item =>
+        item && item.id === MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2 && item.enabled !== false
+      );
+      if (!registered) throw new Error("Speech/Singing preparation Skill Core Registry में सक्रिय नहीं हुआ।");
+      speechSingingIntegrationError = null;
+    } catch (error) {
+      if (pendingMount) {
+        if (speechSingingMount === pendingMount) speechSingingMount = null;
+        try { await pendingMount.unmount(); } catch (_) {}
+      }
+      speechSingingIntegrationError = safeString(error && error.message || String(error), 500);
+    }
+    return getSpeechSingingStatus();
   }
 
   function registerSkills() {
@@ -616,6 +685,7 @@ function createMainBrainControllerPart2(options = {}) {
           learningCaptureEnabled,
           reasoning: reasoning.diagnostics(),
           planner: planner.diagnostics(),
+          speechSinging: getSpeechSingingStatus(),
           modelRuntime: modelRuntime.diagnostics(),
           neuralModelRuntime: modelRuntime.diagnostics().inferenceAvailable ? "ready" : "unavailable",
           externalAiApi: "not-used"
@@ -668,6 +738,7 @@ function createMainBrainControllerPart2(options = {}) {
     initializationPromise = (async () => {
       try {
         await core.initialize();
+        await initializeSpeechSingingAdapter();
         await modelRuntime.initialize();
         await memory.initialize();
         await knowledge.initialize();
@@ -712,6 +783,7 @@ function createMainBrainControllerPart2(options = {}) {
       learningCaptureEnabled,
       reasoning: reasoning.diagnostics(),
       planner: planner.diagnostics(),
+      speechSinging: getSpeechSingingStatus(),
       lastError
     });
   }
@@ -736,10 +808,31 @@ function createMainBrainControllerPart2(options = {}) {
           content: safeString(item.content, 2000)
         }))
       : [];
+    const singingPreparationRequest = parseSingingPreparationRequest(text);
     const ttsRequest = parseTtsRequest(text);
     let openedTtsPageForRequest = false;
     let reasoningResult;
-    if (ttsRequest) {
+    if (singingPreparationRequest) {
+      if (!singingPreparationRequest.text) {
+        return makeResult("singing-prepare",
+          "कृपया “गायन योजना बनाइए: ॐ नमः शिवाय” की तरह मंत्र या पूरा संस्कृत पाठ भी लिखें।",
+          ["स्पष्ट गायन-योजना आदेश पहचाना गया; पाठ खाली है।"], 1);
+      }
+      if (!speechSingingMount) {
+        return makeResult("singing-prepare",
+          "स्थानीय G2P और गायन-योजना Adapter उपलब्ध नहीं हुआ: " +
+            (speechSingingIntegrationError || "Core registration की पुष्टि नहीं हुई।"),
+          ["Speech/Singing Adapter registration आवश्यक है; कोई अनुमानित योजना नहीं बनाई गई।"], 0.2,
+          { speechSinging: getSpeechSingingStatus() });
+      }
+      reasoningResult = validateSingingPreparationReasoningResult(
+        await reasoning.run({
+          text,
+          context: { messages: safeContext }
+        }),
+        singingPreparationRequest.text
+      );
+    } else if (ttsRequest) {
       if (!ttsRequest.text) {
         return makeResult("tts-speak",
           "कृपया “पढ़कर सुनाओ: ॐ नमः शिवाय” की तरह मंत्र, श्लोक या पूरा पाठ भी लिखें।",
@@ -841,7 +934,8 @@ function createMainBrainControllerPart2(options = {}) {
         "main-brain.app-navigation",
         "main-brain.memory-search",
         "main-brain.knowledge-search",
-        MAIN_BRAIN_TTS_SKILL_ID_PART2
+        MAIN_BRAIN_TTS_SKILL_ID_PART2,
+        MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2
       ]);
       const skill = decision.requiredSkill;
       const skillInput = decision.skillInput || {};
@@ -888,6 +982,28 @@ function createMainBrainControllerPart2(options = {}) {
             reasoningEvidence.concat(["Accepted-only local Knowledge search"]),
             reasoningResult.confidence,
             { ...reasoningDetails, records: extractSearchRecords(task.output).length });
+        }
+        if (skill === MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2) {
+          const plan = task.output && typeof task.output === "object" ? task.output : {};
+          const timeline = Array.isArray(plan.timeline) ? plan.timeline : [];
+          const syllables = timeline.filter(item => item && item.type === "syllable");
+          const preview = syllables.slice(0, 8).map(item =>
+            safeString(item.grapheme || "", 12) + " · " + String(Math.round(Number(item.frequencyHz) || 0)) + " Hz"
+          ).join(", ");
+          const duration = Number(plan.totalPlannedDurationSeconds);
+          const durationText = Number.isFinite(duration) ? duration.toFixed(1) + " सेकंड" : "अभी उपलब्ध नहीं";
+          return makeResult("singing-prepare",
+            "स्थानीय संस्कृत गायन-योजना तैयार है।\n" +
+              "अक्षर-खंड: " + String(Number.isInteger(plan.syllableCount) ? plan.syllableCount : syllables.length) +
+              " · अनुमानित अवधि: " + durationText +
+              (preview ? "\nसुर-योजना पूर्वावलोकन: " + preview : "") +
+              "\nसीमा: इस चरण ने G2P और melody योजना बनाई है; कोई audio/PCM उत्पन्न नहीं हुआ। स्थानीय Singing Backend अभी configured नहीं है।",
+            reasoningEvidence.concat([
+              "Central Brain Core Skill: " + MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2,
+              "मौजूदा Sanskrit G2P और Vocal Singing Planner का उपयोग",
+              "Audio generation: उपलब्ध नहीं; PCM उत्पन्न नहीं हुआ"
+            ]), reasoningResult.confidence,
+            { ...reasoningDetails, singingPlan: task.output, audioGenerated: false, speechSinging: getSpeechSingingStatus() });
         }
         if (skill === MAIN_BRAIN_TTS_SKILL_ID_PART2) {
           if (openedTtsPageForRequest) {
@@ -1058,6 +1174,11 @@ function createMainBrainControllerPart2(options = {}) {
     if (state === "disposed") return false;
     state = "disposing";
     disposePromise = (async () => {
+      if (speechSingingMount) {
+        const mountedSpeechSinging = speechSingingMount;
+        speechSingingMount = null;
+        try { await mountedSpeechSinging.unmount(); } catch (_) {}
+      }
       try { await planner.dispose(); } catch (_) {}
       try { await modelRuntime.dispose(); } catch (_) {}
       try { await mediaLearning.dispose(); } catch (_) {}
@@ -1944,7 +2065,7 @@ export function selfTest() {
   const checks = [];
   const check = (id, passed, detail = "") => checks.push({ id, passed: Boolean(passed), ...(detail ? { detail } : {}) });
   try {
-    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.6.1");
+    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.7.1");
     check("learning-engine-imported", typeof createBrainLearningEnginePart2 === "function");
     check("model-runtime-imported", typeof createBrainModelRuntimePart2 === "function");
     check("contextual-reasoning-engine-imported", typeof createBrainReasoningEnginePart2 === "function");
@@ -2008,6 +2129,44 @@ export function selfTest() {
     check("knowledge-search-intent", classifyRequest("ज्ञानकोश में खोज शिव ध्यान").intent === "knowledge-search");
     check("app-status-intent", classifyRequest("ऐप की स्थिति जाँचिए").intent === "app-status");
     check("tts-navigation-intent", classifyRequest("TTS खोलें").route === "jump-text");
+    check("hindi-singing-plan-command-is-explicit-and-bounded",
+      parseSingingPreparationRequest("गायन योजना बनाइए: ॐ नमः शिवाय")?.text === "ॐ नमः शिवाय");
+    check("english-singing-plan-command-is-explicit",
+      parseSingingPreparationRequest("Prepare singing plan: Om Namah Shivaya")?.text === "Om Namah Shivaya");
+    check("singing-plan-command-does-not-infer-missing-text",
+      parseSingingPreparationRequest("गायन योजना बनाइए:")?.text === "");
+    const validatedSingingReasoningResult = Object.freeze({
+      schema: "swar-sadhika.brain-reasoning-result", schemaVersion: 1,
+      status: "dispatch-required", intent: "singing-prepare",
+      decision: Object.freeze({
+        kind: "dispatch",
+        requiredSkill: MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2,
+        skillInput: Object.freeze({ text: "ॐ नमः शिवाय" }),
+        validation: Object.freeze({ valid: true })
+      })
+    });
+    let singingReasoningResultAccepted = false;
+    try {
+      singingReasoningResultAccepted = validateSingingPreparationReasoningResult(
+        validatedSingingReasoningResult, "ॐ नमः शिवाय"
+      ) === validatedSingingReasoningResult;
+    } catch (_) {}
+    check("singing-dispatch-requires-a-successfully-validated-reasoning-result",
+      singingReasoningResultAccepted);
+    let forgedSingingReasoningResultRejected = false;
+    try {
+      validateSingingPreparationReasoningResult({
+        ...validatedSingingReasoningResult,
+        decision: {
+          ...validatedSingingReasoningResult.decision,
+          skillInput: { text: "दूसरा पाठ" }
+        }
+      }, "ॐ नमः शिवाय");
+    } catch (_) { forgedSingingReasoningResultRejected = true; }
+    check("singing-dispatch-rejects-a-result-that-changes-the-requested-text",
+      forgedSingingReasoningResultRejected);
+    check("ordinary-singing-request-is-not-misclassified-as-plan",
+      parseSingingPreparationRequest("मुझे गाना सुनाइए") === null);
     check("hindi-tts-prefix-command", parseTtsRequest("पढ़कर सुनाओ: ॐ नमः शिवाय")?.text === "ॐ नमः शिवाय");
     check("hindi-tts-subject-command", parseTtsRequest("इस मंत्र को पढ़कर सुनाओ: ॐ नमः शिवाय")?.text === "ॐ नमः शिवाय");
     check("hindi-tts-suffix-command", parseTtsRequest("ॐ नमः शिवाय पढ़कर सुनाओ")?.text === "ॐ नमः शिवाय");
@@ -2039,7 +2198,8 @@ export function selfTest() {
     const plannerModules = [
       { id: BRAIN_REASONING_ENGINE_ID_PART2, title: "Reasoning", capabilities: [], enabled: true },
       { id: "main-brain.memory-search", title: "Memory Search", capabilities: ["memory.read"], enabled: true },
-      { id: MAIN_BRAIN_TTS_SKILL_ID_PART2, title: "Local TTS", capabilities: ["tts.speak"], enabled: true }
+      { id: MAIN_BRAIN_TTS_SKILL_ID_PART2, title: "Local TTS", capabilities: ["tts.speak"], enabled: true },
+      { id: MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2, title: "Local Sanskrit Singing Preparation", capabilities: [], enabled: true }
     ];
     const plannerRequest = buildPlannerRequest("मेरी स्मृति खोजें", {
       schema: "swar-sadhika.brain-reasoning-result",
@@ -2071,6 +2231,17 @@ export function selfTest() {
       ttsPlannerRequest.tasks.length === 2 &&
       ttsPlannerRequest.tasks[1].selectedModule === MAIN_BRAIN_TTS_SKILL_ID_PART2 &&
       ttsPlannerRequest.tasks[1].requiredCapabilities.includes("tts.speak"));
+    const singingPlannerRequest = buildPlannerRequest("गायन योजना बनाइए: ॐ नमः शिवाय", {
+      schema: "swar-sadhika.brain-reasoning-result", status: "dispatch-required", intent: "singing-prepare",
+      decision: {
+        kind: "dispatch", requiredSkill: MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2,
+        skillInput: { text: "ॐ नमः शिवाय" }
+      }
+    }, plannerModules);
+    check("central-planner-dispatches-singing-preparation-only-to-registered-core-skill",
+      singingPlannerRequest.tasks.length === 2 &&
+      singingPlannerRequest.tasks[1].selectedModule === MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2 &&
+      singingPlannerRequest.tasks[1].requiredCapabilities.length === 0);
     const plannerDisplay = toDisplayPlannerPlan({
       schema: "swar-sadhika.task-plan",
       mode: "deterministic-dependency-dag",

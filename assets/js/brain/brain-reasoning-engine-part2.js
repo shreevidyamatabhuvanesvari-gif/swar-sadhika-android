@@ -20,7 +20,7 @@ import {
 } from "./brain-symbolic-reasoning-engine-part2.js";
 import { cloneSafeJsonPart2 } from "./brain-security-part2.js";
 
-export const BRAIN_REASONING_ENGINE_VERSION_PART2 = "1.1.1";
+export const BRAIN_REASONING_ENGINE_VERSION_PART2 = "1.1.2";
 export const BRAIN_REASONING_ENGINE_ID_PART2 = "brain.reasoning.analyze";
 export const BRAIN_REASONING_ENGINE_MODE_PART2 = "deterministic-contextual-symbolic";
 
@@ -34,7 +34,7 @@ const MAX_DISPATCH_RESULTS = 10;
 
 const INTENTS = new Set([
   "empty", "greeting", "help", "identity", "date-time", "app-status",
-  "navigate", "calculate", "memory-search", "knowledge-search", "unsupported"
+  "navigate", "calculate", "memory-search", "knowledge-search", "singing-prepare", "unsupported"
 ]);
 const SYMBOLIC_STATUSES = new Set(["completed", "dispatch-required", "unsupported"]);
 const ROUTES = new Set([
@@ -45,7 +45,8 @@ const DISPATCH_RULES = Object.freeze({
   "main-brain.app-status": "app-status",
   "main-brain.app-navigation": "navigate",
   "main-brain.memory-search": "memory-search",
-  "main-brain.knowledge-search": "knowledge-search"
+  "main-brain.knowledge-search": "knowledge-search",
+  "brain-speech-singing.prepare": "singing-prepare"
 });
 const FOLLOW_UP_REFERENCE = /^(?:(?:ठीक है|अच्छा|हाँ|अब|okay|ok|yes)\s+)?(?:उसे|इसे|उसको|वही|उसी|वही पेज|उस पेज को|उस पृष्ठ को|that|it|that page)\s+(?:खोलें?|खोलो|दिखाएँ?|दिखाइए|दिखाओ|जाएँ?|जाइए|open|show|navigate)(?:\s+(?:कृपया|please))?[.!?।\s]*$/iu;
 
@@ -282,6 +283,13 @@ function validateDispatch(result) {
         typeof input.route !== "string" || !ROUTES.has(input.route) ||
         result.route !== input.route) {
       fail("Navigation Dispatch में केवल allowlisted Route स्वीकार्य है।", "INVALID_DISPATCH_ROUTE");
+    }
+  } else if (result.requiredSkill === "brain-speech-singing.prepare") {
+    if (keys.length !== 1 || keys[0] !== "text" ||
+        typeof input.text !== "string" || !input.text.trim() ||
+        Array.from(input.text).length > 20000) {
+      fail("गायन-योजना Dispatch में केवल 20,000 अक्षर तक का गैर-रिक्त text स्वीकार्य है।",
+        "INVALID_SINGING_PREPARATION_INPUT");
     }
   } else {
     if (keys.some(key => key !== "query" && key !== "limit") ||
@@ -936,6 +944,14 @@ export async function selfTest() {
       knowledge.decision.kind === "dispatch" &&
       knowledge.decision.requiredSkill === "main-brain.knowledge-search");
 
+    const singingPreparation = engine.analyze("गायन योजना बनाइए: ॐ नमः शिवाय");
+    check("singing-preparation-becomes-validated-core-dispatch",
+      singingPreparation.status === "dispatch-required" &&
+      singingPreparation.intent === "singing-prepare" &&
+      singingPreparation.decision.kind === "dispatch" &&
+      singingPreparation.decision.requiredSkill === "brain-speech-singing.prepare" &&
+      singingPreparation.decision.skillInput.text === "ॐ नमः शिवाय");
+
     const unsupported = engine.analyze("क्वांटम क्षेत्र सिद्धांत का पूरा प्रमाण दें");
     check("unsupported-request-is-not-presented-as-known",
       unsupported.status === "unsupported" &&
@@ -1033,7 +1049,7 @@ export async function selfTest() {
       if (boundedEngine) await boundedEngine.dispose();
     }
 
-    async function injectedDispatchRejected(injectedResult, expectedCode) {
+    async function injectedDispatchRejected(injectedResult, expectedCode, inputText = "TTS खोलें") {
       let isolated = null;
       try {
         const injectedSymbolicEngine = {
@@ -1055,7 +1071,7 @@ export async function selfTest() {
           symbolicEngine: injectedSymbolicEngine
         });
         isolated.initialize();
-        const result = isolated.analyze("TTS खोलें");
+        const result = isolated.analyze(inputText);
         return result.status === "failed" &&
           result.decision.validation.valid === false &&
           result.decision.validation.error.code === expectedCode &&
@@ -1095,6 +1111,20 @@ export async function selfTest() {
       mismatchedSkillProposal, "DISPATCH_SKILL_NOT_ALLOWED"
     );
     check("intent-mismatched-core-skill-proposal-is-rejected", mismatchedSkillRejected);
+
+    const forgedSingingPreparation = {
+      ...forgedNavigation,
+      intent: "singing-prepare",
+      requiredSkill: "brain-speech-singing.prepare",
+      skillInput: { text: "ॐ नमः शिवाय", unexpected: true },
+      route: null
+    };
+    const forgedSingingInputRejected = await injectedDispatchRejected(
+      forgedSingingPreparation,
+      "INVALID_SINGING_PREPARATION_INPUT",
+      "गायन योजना बनाइए: ॐ नमः शिवाय"
+    );
+    check("singing-dispatch-rejects-unexpected-skill-input-properties", forgedSingingInputRejected);
 
     let invalidRoleRejected = false;
     try {
@@ -1145,6 +1175,15 @@ export async function selfTest() {
       contextualTaskOutput.decision.kind === "dispatch" &&
       contextualTaskOutput.decision.skillInput.route === "jump-text" &&
       contextualTaskOutput.context.reference === "resolved");
+
+    const singingTaskOutput = await engine.run("गायन योजना बनाइए: ॐ नमः शिवाय", {
+      id: "reasoning-selftest-singing-run"
+    });
+    check("singing-preparation-dispatch-runs-through-central-core",
+      singingTaskOutput.status === "dispatch-required" &&
+      singingTaskOutput.decision.kind === "dispatch" &&
+      singingTaskOutput.decision.requiredSkill === "brain-speech-singing.prepare" &&
+      singingTaskOutput.decision.skillInput.text === "ॐ नमः शिवाय");
 
     let duplicateRejected = false;
     const duplicateCore = createTestCore();

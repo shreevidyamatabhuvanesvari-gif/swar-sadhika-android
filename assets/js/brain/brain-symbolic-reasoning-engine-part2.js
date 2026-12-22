@@ -15,7 +15,7 @@
  * existing engines and the Central Brain Core.
  */
 
-export const BRAIN_SYMBOLIC_REASONING_ENGINE_VERSION_PART2 = "1.0.0";
+export const BRAIN_SYMBOLIC_REASONING_ENGINE_VERSION_PART2 = "1.1.0";
 export const BRAIN_SYMBOLIC_REASONING_ENGINE_ID_PART2 = "main-brain.symbolic-reasoning";
 export const BRAIN_SYMBOLIC_REASONING_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
 
@@ -66,7 +66,8 @@ const INTENT_SKILLS = Object.freeze({
   "app-status": "main-brain.app-status",
   "navigate": "main-brain.app-navigation",
   "memory-search": "main-brain.memory-search",
-  "knowledge-search": "main-brain.knowledge-search"
+  "knowledge-search": "main-brain.knowledge-search",
+  "singing-prepare": "brain-speech-singing.prepare"
 });
 
 const INTENT_RULES = Object.freeze({
@@ -79,6 +80,7 @@ const INTENT_RULES = Object.freeze({
   "calculate": "rule.arithmetic.safe-parser",
   "memory-search": "rule.memory.explicit",
   "knowledge-search": "rule.knowledge.explicit",
+  "singing-prepare": "rule.singing.prepare.explicit",
   "unsupported": "rule.fallback.no-guessing",
   "empty": "rule.input.empty"
 });
@@ -109,6 +111,14 @@ function safeText(value, maximum = MAX_INPUT_LENGTH) {
 
 function normalizeText(value) {
   return safeText(value).replace(/\s+/gu, " ").toLocaleLowerCase("hi-IN");
+}
+
+function extractSingingPreparationText(rawText) {
+  const source = safeText(rawText, MAX_INPUT_LENGTH);
+  const match = source.match(/^(?:कृपया\s*)?(?:गायन(?:\s+की)?\s+योजना(?:\s+(?:बनाइए|बनाएं|तैयार\s+करें))?|prepare\s+singing\s+plan)\s*[:：-]\s*([\s\S]*)$/iu);
+  if (!match) return null;
+  const requestedText = safeText(match[1] || "", MAX_INPUT_LENGTH);
+  return requestedText || null;
 }
 
 function normalizeHindiDigits(value) {
@@ -342,6 +352,9 @@ function classifyNormalizedRequest(text) {
   if (IDENTITY_PATTERN.test(text)) return { intent: "identity", confidence: 0.99, ruleId: INTENT_RULES.identity };
   if (DATE_TIME_PATTERN.test(text)) return { intent: "date-time", confidence: 0.98, ruleId: INTENT_RULES["date-time"] };
   if (STATUS_PATTERN.test(text)) return { intent: "app-status", confidence: 0.96, ruleId: INTENT_RULES["app-status"] };
+  if (extractSingingPreparationText(text)) {
+    return { intent: "singing-prepare", confidence: 0.99, ruleId: INTENT_RULES["singing-prepare"] };
+  }
 
   const route = findRoute(text);
   if (route) {
@@ -481,6 +494,17 @@ function makeResult({
 }
 
 function routeForIntent(classification, text) {
+  if (classification.intent === "singing-prepare") {
+    const requestedText = extractSingingPreparationText(text);
+    if (!requestedText) {
+      fail("गायन योजना के लिए स्पष्ट संस्कृत पाठ आवश्यक है।", "SINGING_PREPARATION_TEXT_REQUIRED");
+    }
+    return {
+      requiredSkill: INTENT_SKILLS["singing-prepare"],
+      skillInput: { text: requestedText },
+      answer: "स्थानीय संस्कृत G2P और गायन-योजना Skill को भेजने के लिए स्पष्ट आदेश तैयार है; यह स्वयं Audio उत्पन्न नहीं करता।"
+    };
+  }
   if (classification.intent === "navigate") {
     const route = NAVIGATION_ROUTES.find(item => item.id === classification.route);
     if (!route || !ROUTE_IDS.has(route.id)) {
@@ -785,7 +809,7 @@ function testResult() {
   };
 
   try {
-    check("version-declared", BRAIN_SYMBOLIC_REASONING_ENGINE_VERSION_PART2 === "1.0.0");
+    check("version-declared", BRAIN_SYMBOLIC_REASONING_ENGINE_VERSION_PART2 === "1.1.0");
     check("engine-id-declared", BRAIN_SYMBOLIC_REASONING_ENGINE_ID_PART2 === "main-brain.symbolic-reasoning");
     check("mode-is-deterministic-local", BRAIN_SYMBOLIC_REASONING_ENGINE_MODE_PART2 === "deterministic-symbolic-local");
 
@@ -797,6 +821,14 @@ function testResult() {
     check("nano-brain-route-classification", classifyBrainIntentPart2("नैनो ब्रेन खोलें").route === "nano-brain");
     check("memory-classification", classifyBrainIntentPart2("मेरी स्मृति में क्या सुरक्षित है?").intent === "memory-search");
     check("knowledge-classification", classifyBrainIntentPart2("स्वीकृत ज्ञान में शिव मंत्र खोजें").intent === "knowledge-search");
+    check("hindi-singing-preparation-classification",
+      classifyBrainIntentPart2("गायन योजना बनाइए: ॐ नमः शिवाय").intent === "singing-prepare");
+    check("english-singing-preparation-classification",
+      classifyBrainIntentPart2("Prepare singing plan: Om Namah Shivaya").intent === "singing-prepare");
+    check("empty-singing-preparation-is-not-dispatched",
+      classifyBrainIntentPart2("गायन योजना बनाइए:").intent !== "singing-prepare");
+    check("ordinary-singing-request-is-not-misclassified",
+      classifyBrainIntentPart2("मुझे गाना सुनाइए").intent !== "singing-prepare");
     check("unsupported-classification", classifyBrainIntentPart2("क्वांटम क्षेत्र सिद्धांत का पूरा प्रमाण दें").intent === "unsupported");
 
     check("hindi-digit-normalization", normalizeHindiDigits("१२३") === "123");
@@ -848,6 +880,16 @@ function testResult() {
       navigation.status === "dispatch-required" &&
       navigation.requiredSkill === "main-brain.app-navigation" &&
       navigation.skillInput.route === "jump-text");
+    const singingPreparation = engine.reason("गायन योजना बनाइए: ॐ नमः शिवाय");
+    check("singing-preparation-proposes-exact-local-core-skill-and-original-text",
+      singingPreparation.status === "dispatch-required" &&
+      singingPreparation.requiredSkill === "brain-speech-singing.prepare" &&
+      singingPreparation.skillInput.text === "ॐ नमः शिवाय" &&
+      singingPreparation.intent === "singing-prepare");
+    const englishSingingPreparation = engine.reason("Prepare singing plan: Om Namah Shivaya");
+    check("english-singing-preparation-preserves-requested-text",
+      englishSingingPreparation.status === "dispatch-required" &&
+      englishSingingPreparation.skillInput.text === "Om Namah Shivaya");
     check("memory-request-dispatch-does-not-bypass-permission",
       engine.reason("मेरी स्मृति दिखाएँ").requiredSkill === "main-brain.memory-search");
     const descriptor = engine.createCoreSkillDescriptor();

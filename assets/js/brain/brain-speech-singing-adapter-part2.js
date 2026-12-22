@@ -8,7 +8,7 @@
  * contract before it can be initialized or used.
  */
 
-export const BRAIN_SPEECH_SINGING_ADAPTER_VERSION_PART2 = "1.0.0";
+export const BRAIN_SPEECH_SINGING_ADAPTER_VERSION_PART2 = "1.0.1";
 export const BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2 = "brain-speech-singing";
 
 const EVENT_NAMES = new Set([
@@ -423,7 +423,9 @@ export function createBrainSpeechSingingAdapterPart2(options = {}) {
 
   function configureBackend(nextBackend) {
     ensureUsable();
-    if (active || initializePromise || state === "ready") fail("चलते या initialized Adapter का Backend नहीं बदला जा सकता।", "BACKEND_CHANGE_LOCKED");
+    if (active || initializePromise || state === "ready" || registeredCore || registrationInProgress) {
+      fail("चलते, initialized या Core में पंजीकृत Adapter का Backend नहीं बदला जा सकता।", "BACKEND_CHANGE_LOCKED");
+    }
     manifest = normalizeModelManifest(nextBackend);
     backend = nextBackend;
     voices = Object.freeze([]);
@@ -548,8 +550,8 @@ export function createBrainSpeechSingingAdapterPart2(options = {}) {
       return result;
     } catch (error) {
       await player.stop();
-      if (controller.signal.aborted) {
-        setState("ready", { cancelled: true });
+      if (controller.signal.aborted || state === "disposing" || state === "disposed") {
+        if (state !== "disposing" && state !== "disposed") setState("ready", { cancelled: true });
         emit("speechcancel", { voiceId });
         throw new BrainSpeechSingingErrorPart2("गायन रद्द कर दिया गया।", "TASK_ABORTED", null, error);
       }
@@ -656,13 +658,19 @@ export function createBrainSpeechSingingAdapterPart2(options = {}) {
     }
     const descriptor = backend ? createCoreSkillDescriptor() : createCorePreparationSkillDescriptor();
     if (registeredCore || registrationInProgress) fail("यह Adapter पहले से Brain Core में पंजीकृत या register हो रहा है।", "CORE_REGISTRATION_DUPLICATE");
+    if (typeof core.listModules === "function") {
+      const existing = core.listModules().some(item => item && item.id === descriptor.id);
+      if (existing) fail("इसी ID का Core Module पहले से मौजूद है; मौजूदा Module सुरक्षित रखा गया।", "CORE_MODULE_ID_CONFLICT", { moduleId: descriptor.id });
+    }
     // Publish the Core reference before registerModule: Core emits its lifecycle
     // event synchronously, and a listener may dispose this adapter re-entrantly.
     registeredCore = core;
     registeredCoreModuleId = descriptor.id;
     registrationInProgress = true;
+    let didRegister = false;
     try {
       const result = core.registerModule(descriptor);
+      didRegister = true;
       if (disposed || state === "disposing" || state === "disposed") {
         try { core.unregisterModule(descriptor.id); } catch (_) {}
         registeredCore = null;
@@ -671,7 +679,9 @@ export function createBrainSpeechSingingAdapterPart2(options = {}) {
       }
       return result;
     } catch (error) {
-      try { core.unregisterModule(descriptor.id); } catch (_) {}
+      if (didRegister) {
+        try { core.unregisterModule(descriptor.id); } catch (_) {}
+      }
       registeredCore = null;
       registeredCoreModuleId = null;
       if (error instanceof BrainSpeechSingingErrorPart2) throw error;
@@ -712,8 +722,10 @@ export function createBrainSpeechSingingAdapterPart2(options = {}) {
       const coreModuleId = registeredCoreModuleId;
       registeredCore = null;
       registeredCoreModuleId = null;
-      if (active) {
-        try { await stop("adapter-disposed"); } catch (_) {}
+      const activeRun = active;
+      if (activeRun) {
+        try { activeRun.controller.abort("adapter-disposed"); } catch (_) { activeRun.controller.abort(); }
+        await Promise.allSettled([backend.cancel(), player.stop()]);
       }
       disposed = true;
       if (core) {
@@ -855,6 +867,29 @@ export async function selfTest() {
     add("preparation-only-core-skill-is-unregistered-on-dispose",
       preparationModules.size === 0 && preparationAdapter.getStatus().state === "disposed");
 
+    const collisionAdapter = createBrainSpeechSingingAdapterPart2({ target: {}, ttsEngine, planner });
+    const collisionModuleId = BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2 + ".prepare";
+    const collisionModules = new Map([[collisionModuleId, { id: collisionModuleId, owner: "pre-existing" }]]);
+    let collisionRegisterCalls = 0;
+    let collisionUnregisterCalls = 0;
+    const collisionCore = {
+      listModules: () => Array.from(collisionModules.values()),
+      registerModule(descriptor) {
+        collisionRegisterCalls += 1;
+        if (collisionModules.has(descriptor.id)) fail("duplicate module", "DUPLICATE_MODULE");
+        collisionModules.set(descriptor.id, descriptor);
+        return { id: descriptor.id };
+      },
+      unregisterModule(id) { collisionUnregisterCalls += 1; return collisionModules.delete(id); }
+    };
+    let collisionRejected = false;
+    try { collisionAdapter.registerWithCore(collisionCore); }
+    catch (error) { collisionRejected = error && error.code === "CORE_MODULE_ID_CONFLICT"; }
+    add("pre-existing-core-module-is-never-unregistered-on-id-collision",
+      collisionRejected && collisionRegisterCalls === 0 && collisionUnregisterCalls === 0 &&
+      collisionModules.get(collisionModuleId).owner === "pre-existing");
+    await collisionAdapter.dispose();
+
     const registrationAdapter = createBrainSpeechSingingAdapterPart2({ target: {}, ttsEngine, planner });
     registrationAdapter.configureBackend({
       id: "local-test-backend",
@@ -882,6 +917,10 @@ export async function selfTest() {
     add("core-registration-registers-the-real-local-skill-descriptor",
       coreModules.has(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2) &&
       coreModules.get(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2).capabilities.includes("tts.speak"));
+    let registeredBackendMutationRejected = false;
+    try { registrationAdapter.configureBackend({}); }
+    catch (error) { registeredBackendMutationRejected = error && error.code === "BACKEND_CHANGE_LOCKED"; }
+    add("backend-cannot-change-after-core-skill-registration", registeredBackendMutationRejected);
     await registrationAdapter.dispose();
     add("adapter-dispose-unregisters-core-skill",
       !coreModules.has(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2) &&
