@@ -868,11 +868,14 @@ export async function selfTest() {
       preparationModules.size === 0 && preparationAdapter.getStatus().state === "disposed");
 
     const collisionAdapter = createBrainSpeechSingingAdapterPart2({ target: {}, ttsEngine, planner });
-    const collisionModules = new Map([[BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2, { id: BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2, owner: "pre-existing" }]]);
+    const collisionModuleId = BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2 + ".prepare";
+    const collisionModules = new Map([[collisionModuleId, { id: collisionModuleId, owner: "pre-existing" }]]);
+    let collisionRegisterCalls = 0;
     let collisionUnregisterCalls = 0;
     const collisionCore = {
       listModules: () => Array.from(collisionModules.values()),
       registerModule(descriptor) {
+        collisionRegisterCalls += 1;
         if (collisionModules.has(descriptor.id)) fail("duplicate module", "DUPLICATE_MODULE");
         collisionModules.set(descriptor.id, descriptor);
         return { id: descriptor.id };
@@ -883,8 +886,8 @@ export async function selfTest() {
     try { collisionAdapter.registerWithCore(collisionCore); }
     catch (error) { collisionRejected = error && error.code === "CORE_MODULE_ID_CONFLICT"; }
     add("pre-existing-core-module-is-never-unregistered-on-id-collision",
-      collisionRejected && collisionUnregisterCalls === 0 &&
-      collisionModules.get(BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2).owner === "pre-existing");
+      collisionRejected && collisionRegisterCalls === 0 && collisionUnregisterCalls === 0 &&
+      collisionModules.get(collisionModuleId).owner === "pre-existing");
     await collisionAdapter.dispose();
 
     const registrationAdapter = createBrainSpeechSingingAdapterPart2({ target: {}, ttsEngine, planner });
