@@ -244,6 +244,7 @@ export async function mount(context) {
     fullscreenPlayback: false,
     brainController: null,
     brainSkillRegistered: false,
+    brainSkillBusy: false,
     brainSkillTaskPromises: new Map()
   };
 
@@ -1410,15 +1411,18 @@ export async function mount(context) {
             !state.voiceEntries.some(item => item.voice && item.voice.localService === true)) {
           throw new Error("स्थानीय TTS Engine या Voice अभी उपलब्ध नहीं है।");
         }
-        if (state.active || state.calibrationTesting) {
+        if (state.active || state.calibrationTesting || state.brainSkillBusy) {
           throw new Error("TTS Page पहले से वाचन या Voice Calibration कर रहा है। पहले वर्तमान कार्य समाप्त करें।");
         }
         if (taskContext.signal && taskContext.signal.aborted) {
           throw new Error("Brain TTS Task शुरू होने से पहले रद्द हुआ।");
         }
+        state.brainSkillBusy = true;
         ui.input.value = requestedText;
         analyzeCurrentText();
         const taskId = String(taskContext.taskId || "tts-task");
+        const onAbort = () => { if (state.active || state.calibrationTesting) void stopReading(); };
+        if (taskContext.signal) taskContext.signal.addEventListener("abort", onAbort, { once: true });
         const running = (async () => {
           const result = await startReading({ waitForCompletion: true });
           if (taskContext.signal && taskContext.signal.aborted) {
@@ -1437,7 +1441,11 @@ export async function mount(context) {
         })();
         state.brainSkillTaskPromises.set(taskId, running);
         try { return await running; }
-        finally { state.brainSkillTaskPromises.delete(taskId); }
+        finally {
+          if (taskContext.signal) taskContext.signal.removeEventListener("abort", onAbort);
+          state.brainSkillTaskPromises.delete(taskId);
+          state.brainSkillBusy = false;
+        }
       }
     });
   }
