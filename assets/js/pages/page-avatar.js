@@ -4,6 +4,7 @@
  */
 import { createAvatarTtsEngine, SOFT_YOUNG_FEMININE_PRESET } from "../tts/avatar-tts-engine.js";
 import { createBrainAvatarAdapterPart2, BRAIN_AVATAR_ADAPTER_VERSION_PART2 } from "../brain/brain-avatar-adapter-part2.js";
+import { getOrCreateMainBrainControllerPart2 } from "./page-main-brain-part2.js";
 
 const MEDIAPIPE_VERSION = "0.10.21";
 const MEDIAPIPE_CDN = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@" + MEDIAPIPE_VERSION;
@@ -11,6 +12,8 @@ const FACE_MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_lan
 const CANVAS_WIDTH = 450;
 const CANVAS_HEIGHT = 800;
 const FRAME_INTERVAL = 1000 / 24;
+const AVATAR_BRAIN_SPEAK_SKILL_ID = "avatar.speak";
+const AVATAR_BRAIN_CAPABILITIES = Object.freeze(["avatar.control", "tts.speak"]);
 const OUTER_MOUTH = [61,146,91,181,84,17,314,405,321,375,291];
 const UPPER_MOUTH = [13,82,81,80,191,78,95,88,178,87];
 const LOWER_MOUTH = [14,87,178,88,95,78,191,80,81,82];
@@ -437,7 +440,7 @@ export async function mount(context) {
     '    <label class="avatar-field">वाचन गति <span id="photo-avatar-rate-value">0.88×</span><input id="photo-avatar-rate" type="range" min="0.65" max="1.15" step="0.05" value="0.88"></label>',
     '    <label class="avatar-field">दृष्टि <select id="photo-avatar-gaze"><option value="auto">स्वाभाविक स्वतः</option><option value="left">बाईं ओर</option><option value="center">सामने</option><option value="right">दाईं ओर</option></select></label>',
     '   </div>',
-    '   <div class="avatar-actions"><button id="photo-avatar-speak" class="btn primary" type="button" disabled>▶ बोलना शुरू करें</button><button id="photo-avatar-pause" class="btn" type="button" disabled>Ⅱ रोकें</button><button id="photo-avatar-resume" class="btn" type="button" disabled>▶ फिर शुरू करें</button><button id="photo-avatar-stop" class="btn danger" type="button" disabled>■ समाप्त करें</button></div>',
+    '   <div class="avatar-actions"><button id="photo-avatar-speak" class="btn primary" type="button" disabled>▶ बोलना शुरू करें</button><button id="photo-avatar-brain-speak" class="btn" type="button" disabled>🧠 Main Brain से वाचन</button><button id="photo-avatar-pause" class="btn" type="button" disabled>Ⅱ रोकें</button><button id="photo-avatar-resume" class="btn" type="button" disabled>▶ फिर शुरू करें</button><button id="photo-avatar-stop" class="btn danger" type="button" disabled>■ समाप्त करें</button></div>',
     '   <div class="avatar-note">पहचान-सुरक्षा: मूल फोटो की texture ही उपयोग होती है; कोई नया चेहरा या पहचान उत्पन्न नहीं की जाती। होंठों की गति पाठ और उपलब्ध Native TTS word-boundary संकेतों से अनुमानित होती है; Android की कुछ आवाज़ें boundary संकेत नहीं देतीं, इसलिए वहाँ समय-आधारित fallback चलता है।</div>',
     '  </div>',
     ' </section>',
@@ -454,6 +457,7 @@ export async function mount(context) {
   const buildButton=byId("photo-avatar-build");
   const resetButton=byId("photo-avatar-reset");
   const speakButton=byId("photo-avatar-speak");
+  const brainSpeakButton=byId("photo-avatar-brain-speak");
   const pauseButton=byId("photo-avatar-pause");
   const resumeButton=byId("photo-avatar-resume");
   const stopButton=byId("photo-avatar-stop");
@@ -471,7 +475,7 @@ export async function mount(context) {
   const state={
     destroyed:false, visible:true, photoUrl:"", image:null, baseCanvas:null,
     basePoints:null, triangles:[], faceLayer:null, faceLayerContext:null, faceLandmarker:null, engine:null,
-    brainAdapter:null, brainFrame:null, motionPulse:0, engineKind:"native",
+    brainAdapter:null, brainController:null, brainSkillRegistrations:[], brainFrame:null, motionPulse:0, engineKind:"native",
     voices:[], voiceInventory:null, speechText:"", speechActive:false, speechStartedAt:0,
     boundaryCharacter:0, speechElapsedMs:0, rate:0.88, mouthOpen:0, blink:0, paused:false,
     nextBlink:2.8, blinkStart:-10, gaze:{x:0,y:0}, gazeMode:"auto",
@@ -495,6 +499,8 @@ export async function mount(context) {
     resetButton.disabled=!state.image && !state.faceLandmarker;
     refreshVoicesButton.disabled=!state.engine;
     testVoiceButton.disabled=!voiceReady || state.speechActive;
+    brainSpeakButton.disabled=!ready || !voiceReady || state.speechActive ||
+      !state.brainController || !state.brainSkillRegistrations.some(item => item && item.id === AVATAR_BRAIN_SPEAK_SKILL_ID);
   }
 
   function setVoiceStatus(message,kind) {
@@ -579,6 +585,83 @@ export async function mount(context) {
     });
   }
 
+
+  function unregisterBrainAvatarSkills() {
+    const registrations=state.brainSkillRegistrations.splice(0);
+    const core=state.brainController && state.brainController.core;
+    if (!core || typeof core.unregisterModule !== "function") return;
+    for (const registration of registrations) {
+      if (!registration || typeof registration.id !== "string") continue;
+      try { core.unregisterModule(registration.id); } catch (_) {}
+    }
+  }
+
+  async function connectAvatarToMainBrain() {
+    if (!state.brainAdapter || !context.app || typeof context.navigate !== "function") {
+      throw new Error("Main App Page Loader context उपलब्ध नहीं है।");
+    }
+    const controller=getOrCreateMainBrainControllerPart2({
+      app:context.app,
+      host:win,
+      navigate:context.navigate
+    });
+    await controller.initialize();
+    const registrations=state.brainAdapter.registerWithCore(controller.core);
+    state.brainController=controller;
+    state.brainSkillRegistrations=Array.from(registrations || []);
+    return Object.freeze({
+      controller,
+      speakRegistered:state.brainSkillRegistrations.some(item => item && item.id === AVATAR_BRAIN_SPEAK_SKILL_ID),
+      singRegistered:state.brainSkillRegistrations.some(item => item && item.id === "avatar.sing" && item.enabled === true)
+    });
+  }
+
+  async function speakThroughMainBrain(event) {
+    if (!event || event.isTrusted !== true || !state.brainController) return;
+    const text=stripVerseNumberMarkers(textInput.value);
+    if (!text) {
+      setStatus("पहले वाचन के लिए मंत्र या श्लोक लिखें।","error");
+      textInput.focus();
+      return;
+    }
+    if (Array.from(text).length > 20000) {
+      setStatus("Main Brain वाचन की पाठ-सीमा 20,000 अक्षर है।","error");
+      return;
+    }
+    const core=state.brainController.core;
+    if (!core || typeof core.runTask !== "function" || typeof core.getGrantedCapabilities !== "function") {
+      setVoiceStatus("Main Brain Core अभी उपलब्ध नहीं है।","error");
+      return;
+    }
+    brainSpeakButton.disabled=true;
+    try {
+      const granted=core.getGrantedCapabilities();
+      const missing=AVATAR_BRAIN_CAPABILITIES.filter(capability => !granted.has(capability));
+      if (missing.length) {
+        const approved=core.requestCapabilities(missing,event);
+        if (!approved || approved.length !== missing.length) {
+          setVoiceStatus("Main Brain की आवश्यक अनुमति स्वीकृत नहीं हुई।","error");
+          return;
+        }
+      }
+      const result=await core.runTask(AVATAR_BRAIN_SPEAK_SKILL_ID,{
+        text,
+        voiceKey:voiceSelect.value,
+        rate:state.rate,
+        pitch:SOFT_YOUNG_FEMININE_PRESET.pitch,
+        volume:SOFT_YOUNG_FEMININE_PRESET.volume
+      });
+      setVoiceStatus("Main Brain Core ने Avatar Skill के माध्यम से वाचन पूरा किया।","success");
+      if (result && result.output && result.output.status === "completed") {
+        setStatus("Main Brain के माध्यम से वाचन पूरा हुआ।","success");
+      }
+    } catch (error) {
+      setVoiceStatus("Main Brain वाचन विफल: "+(error && error.message || "अज्ञात त्रुटि"),"error");
+    } finally {
+      updateButtons();
+    }
+  }
+
   async function initializeSpeech() {
     if (state.engine) return;
     state.engineKind=engineSelect.value==="ninada"?"ninada":"native";
@@ -640,6 +723,22 @@ export async function mount(context) {
       state.engine.on("resume",()=>{ state.paused=false; state.speechStartedAt=win.performance.now(); updateButtons(); })
     );
     const avatarStatus=await state.brainAdapter.initialize();
+    try {
+      const brainConnection=await connectAvatarToMainBrain();
+      if (brainConnection.speakRegistered) {
+        setVoiceStatus(
+          brainConnection.singRegistered
+            ? "Avatar Main Brain Core से जुड़ा है: वाचन और उपलब्ध गायन Skills पंजीकृत हैं।"
+            : "Avatar Main Brain Core से जुड़ा है: वाचन Skill पंजीकृत है; Singing Backend अभी उपलब्ध नहीं है।",
+          "success"
+        );
+      }
+    } catch (error) {
+      unregisterBrainAvatarSkills();
+      state.brainController=null;
+      setVoiceStatus("स्थानीय Avatar TTS तैयार है; Main Brain Core Integration उपलब्ध नहीं: "+
+        (error && error.message || "अज्ञात त्रुटि"),"error");
+    }
     state.voiceInventory=state.engine.getInventory();
     const initialized={ready:Boolean(avatarStatus && avatarStatus.initialized && avatarStatus.nativeTtsAvailable),inventory:state.voiceInventory};
     if (!initialized.ready) {
@@ -876,6 +975,7 @@ export async function mount(context) {
     speakButton.disabled=true;testVoiceButton.disabled=true;setVoiceStatus("चुना हुआ वाचन इंजन तैयार हो रहा है…");
     try {
       if (state.brainAdapter) { try { await state.brainAdapter.stop("engine-switch"); } catch (_) {} }
+      unregisterBrainAvatarSkills();
       for (const unsubscribe of state.unsubscribers) { try { unsubscribe(); } catch (_) {} }
       state.unsubscribers=[];
       if (state.brainAdapter) { try { await state.brainAdapter.dispose(); } catch (_) {} state.brainAdapter=null; }
@@ -949,6 +1049,7 @@ export async function mount(context) {
   buildButton.addEventListener("click",()=>void buildAvatar(),{signal:aborter.signal});
   resetButton.addEventListener("click",resetPhoto,{signal:aborter.signal});
   speakButton.addEventListener("click",()=>void speak(),{signal:aborter.signal});
+  brainSpeakButton.addEventListener("click",event=>void speakThroughMainBrain(event),{signal:aborter.signal});
   refreshVoicesButton.addEventListener("click",()=>void refreshVoices(),{signal:aborter.signal});
   testVoiceButton.addEventListener("click",()=>void testSelectedVoice(),{signal:aborter.signal});
   voiceSelect.addEventListener("change",updateButtons,{signal:aborter.signal});
@@ -987,6 +1088,7 @@ export async function mount(context) {
     for (const unsubscribe of state.unsubscribers) {
       try { unsubscribe(); } catch (_) {}
     }
+    unregisterBrainAvatarSkills();
     if (state.brainAdapter) {
       try { await state.brainAdapter.dispose(); } catch (_) {}
       state.brainAdapter=null;
@@ -1093,6 +1195,8 @@ export function selfTest() {
     {id:"pause-closes-viseme-motion",passed:closedState.mouthOpen===0 && Math.abs(Math.hypot(closedPoints[14].x-closedPoints[13].x,closedPoints[14].y-closedPoints[13].y)-Math.hypot(synthetic[14].x-synthetic[13].x,synthetic[14].y-synthetic[13].y))<1e-6},
     {id:"face-point-animation-preserves-source-count",passed:makeAnimatedPoints(synthetic,{speechActive:false,paused:false,mouthOpen:0,blink:0,gaze:{x:0,y:0},gazeMode:"center",rate:1,speechElapsedMs:0},0).length===478},
     {id:"pinned-on-device-runtime",passed:MEDIAPIPE_VERSION==="0.10.21" && FACE_MODEL_URL.startsWith("https://storage.googleapis.com/mediapipe-models/")},
+    {id:"main-brain-controller-bridge-imported",passed:typeof getOrCreateMainBrainControllerPart2==="function"},
+    {id:"main-brain-avatar-speech-skill-contract",passed:AVATAR_BRAIN_SPEAK_SKILL_ID==="avatar.speak" && AVATAR_BRAIN_CAPABILITIES.includes("avatar.control") && AVATAR_BRAIN_CAPABILITIES.includes("tts.speak")},
     {id:"dedicated-model-free-avatar-tts-imported",passed:typeof createAvatarTtsEngine==="function"},
     {id:"soft-feminine-preset-imported",passed:SOFT_YOUNG_FEMININE_PRESET.pitch>1 && SOFT_YOUNG_FEMININE_PRESET.rate<1}
   ];
