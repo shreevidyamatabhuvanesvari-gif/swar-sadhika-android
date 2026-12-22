@@ -392,8 +392,16 @@ export function createBrainModelRuntimePart2(options = {}) {
   function unregisterCoreModule() {
     if (!moduleRegistered && !registrationInProgress) return false;
     const removed = core.unregisterModule(BRAIN_MODEL_RUNTIME_ID_PART2);
-    if (removed || !core.listModules().some(item => item && item.id === BRAIN_MODEL_RUNTIME_ID_PART2)) {
-      moduleRegistered = false;
+    const remaining = core.listModules();
+    if (!Array.isArray(remaining)) {
+      fail("Core की Module Registry cleanup के बाद सत्यापित नहीं की जा सकी।",
+        "CORE_MODULE_REGISTRY_UNAVAILABLE");
+    }
+    const stillRegistered = remaining.some(item => item && item.id === BRAIN_MODEL_RUNTIME_ID_PART2);
+    moduleRegistered = stillRegistered;
+    if (stillRegistered) {
+      fail("Model Runtime Module Core Registry से हटाया नहीं जा सका।",
+        "CORE_MODULE_UNREGISTER_FAILED");
     }
     return removed;
   }
@@ -735,6 +743,7 @@ export async function selfTest() {
   const trustedEvent = Object.freeze({ type: "click", isTrusted: true });
   let permissionMode = "allow";
   let onCoreRegister = null;
+  let failUnregister = false;
   const deviceProvider = () => ({
     deviceMemoryGiB: 8,
     hardwareConcurrency: 8,
@@ -772,7 +781,10 @@ export async function selfTest() {
         if (typeof onCoreRegister === "function") onCoreRegister(descriptor);
         return { id: descriptor.id };
       },
-      unregisterModule(id) { return modules.delete(id); },
+      unregisterModule(id) {
+        if (failUnregister) fail("injected Core unregister failure", "TEST_UNREGISTER_FAILURE");
+        return modules.delete(id);
+      },
       listModules() { return [...modules.values()].map(item => ({ id: item.id })); },
       requestCapabilities(capabilities, event) {
         if (!event || event.isTrusted !== true || event.type !== "click") fail("gesture", "USER_GESTURE_REQUIRED");
@@ -901,9 +913,45 @@ export async function selfTest() {
     check("runtime-is-dispatched-through-central-core",
       coreResult.text.includes("Core से स्थानीय inference"));
 
-    await runtime.unloadModel();
-    check("unload-releases-backend-and-unregisters-core-module",
-      unloadCount === 1 && runtime.diagnostics().modelLoaded === false &&
+    const originalInfer = backend.infer;
+    let backendSawAbort = false;
+    backend.infer = ({ signal }) => new Promise((resolve, reject) => {
+      signal.addEventListener("abort", () => {
+        backendSawAbort = true;
+        reject(new Error("test inference aborted"));
+      }, { once: true });
+    });
+    const pendingInference = runtime.infer("रद्द किया जाने वाला परीक्षण");
+    const unloadDuringInference = runtime.unloadModel();
+    let inferenceCancelled = false;
+    try { await pendingInference; }
+    catch (error) { inferenceCancelled = error.code === "TASK_ABORTED"; }
+    await unloadDuringInference;
+    backend.infer = originalInfer;
+    check("unload-aborts-and-awaits-active-inference-before-backend-release",
+      inferenceCancelled && backendSawAbort &&
+      runtime.diagnostics().activeInference === null &&
+      runtime.diagnostics().modelLoaded === false &&
+      !modules.has(BRAIN_MODEL_RUNTIME_ID_PART2));
+
+    const cleanupRuntime = createBrainModelRuntimePart2({
+      core, host: globalThis, deviceProvider, backend
+    });
+    cleanupRuntime.configureModel(manifest);
+    await cleanupRuntime.loadModel(async () => bytes, trustedEvent);
+    failUnregister = true;
+    let unregisterFailureReported = false;
+    try { await cleanupRuntime.unloadModel(); }
+    catch (error) { unregisterFailureReported = error.code === "MODEL_UNLOAD_FAILED"; }
+    check("failed-core-unregister-remains-visible-in-runtime-diagnostics",
+      unregisterFailureReported &&
+      cleanupRuntime.diagnostics().moduleRegistered === true &&
+      modules.has(BRAIN_MODEL_RUNTIME_ID_PART2));
+    failUnregister = false;
+    await cleanupRuntime.dispose();
+    check("runtime-dispose-retries-and-completes-failed-core-unregister",
+      cleanupRuntime.diagnostics().state === "disposed" &&
+      cleanupRuntime.diagnostics().moduleRegistered === false &&
       !modules.has(BRAIN_MODEL_RUNTIME_ID_PART2));
 
     const existingRuntimeModule = { id: BRAIN_MODEL_RUNTIME_ID_PART2, owner: "pre-existing-test-module" };
