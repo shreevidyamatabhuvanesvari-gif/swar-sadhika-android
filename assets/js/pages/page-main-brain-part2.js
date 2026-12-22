@@ -766,10 +766,13 @@ function createMainBrainControllerPart2(options = {}) {
         }
       }
 
+      let openedTtsPageForRequest = false;
       let ttsModule = core.listModules().find(item => item.id === MAIN_BRAIN_TTS_SKILL_ID_PART2);
       if (!ttsModule) {
         try {
-          await navigateApp("jump-text");
+          const navigationResult = await navigateApp("jump-text");
+          if (navigationResult === false) throw new Error("TTS Page Loader ने navigation स्वीकार नहीं किया।");
+          openedTtsPageForRequest = true;
           ttsModule = core.listModules().find(item => item.id === MAIN_BRAIN_TTS_SKILL_ID_PART2);
         } catch (navigationError) {
           return makeResult("tts-speak",
@@ -887,6 +890,16 @@ function createMainBrainControllerPart2(options = {}) {
             { ...reasoningDetails, records: extractSearchRecords(task.output).length });
         }
         if (skill === MAIN_BRAIN_TTS_SKILL_ID_PART2) {
+          if (openedTtsPageForRequest) {
+            const returned = await navigateApp("main-brain", { focusChat: true });
+            if (returned === false) {
+              return makeResult("tts-speak",
+                "स्थानीय वाचन पूरा हुआ, लेकिन Main Brain Page पर वापस navigation पूरा नहीं हुआ।",
+                reasoningEvidence.concat(["TTS Task पूरा हुआ; Main Brain वापसी जाँच आवश्यक है।"]),
+                reasoningResult.confidence,
+                { ...reasoningDetails, speech: task.output });
+            }
+          }
           return makeResult("tts-speak",
             "स्थानीय TTS Engine ने वाचन पूरा किया।\n" +
               safeString(task.output && task.output.message || "वाचन समाप्त।", 500),
