@@ -750,13 +750,20 @@ export async function selfTest() {
     check("runtime-requires-central-core-contract", invalidCoreRejected);
 
     let remoteBackendRejected = false;
+    const validCoreContract = {
+      registerModule() { return true; },
+      unregisterModule() { return true; },
+      requestCapabilities() { return ["model.inference"]; },
+      runTask() { return Promise.resolve(null); },
+      listModules() { return []; }
+    };
     try {
       createBrainModelRuntimePart2({
-        core: {},
+        core: validCoreContract,
         backend: { kind: "cloud", executionMode: "remote", inferenceRequiresNetwork: true }
       });
-    } catch (error) { remoteBackendRejected = error.code === "CORE_CONTRACT_REQUIRED" || error.code === "NON_LOCAL_MODEL_BACKEND"; }
-    check("remote-backend-is-rejected", remoteBackendRejected);
+    } catch (error) { remoteBackendRejected = error.code === "NON_LOCAL_MODEL_BACKEND"; }
+    check("remote-backend-is-rejected-by-execution-policy", remoteBackendRejected);
 
     core = {
       registerModule(descriptor) {
@@ -948,12 +955,20 @@ export async function selfTest() {
       }),
       backend
     });
-    lowDeviceRuntime.configureModel({
+    const lowDeviceManifest = {
       ...manifest,
       id: "low-device-model",
       minimumMemoryBytes: 1024 ** 3,
       minimumHardwareConcurrency: 4
+    };
+    const lowDeviceHashInput = normalizeModelManifest({
+      ...lowDeviceManifest,
+      manifestSha256: "0".repeat(64)
     });
+    lowDeviceManifest.manifestSha256 = await sha256HexPart2(
+      manifestIntegrityPayload(lowDeviceHashInput), globalThis.crypto
+    );
+    lowDeviceRuntime.configureModel(lowDeviceManifest);
     let resourceRejected = false;
     try { await lowDeviceRuntime.loadModel(async () => bytes, trustedEvent); }
     catch (error) { resourceRejected = error.code === "DEVICE_RESOURCE_INSUFFICIENT"; }
