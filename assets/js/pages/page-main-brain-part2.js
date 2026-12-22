@@ -16,8 +16,9 @@ import { createBrainLearningEnginePart2 } from "../brain/brain-learning-engine-p
 import { BRAIN_REASONING_ENGINE_ID_PART2, createBrainReasoningEnginePart2 } from "../brain/brain-reasoning-engine-part2.js";
 import { createBrainTaskPlannerPart2 } from "../brain/brain-task-planner-part2.js";
 import { createBrainMediaLearningAdapterPart2 } from "../brain/brain-media-learning-adapter-part2.js";
+import { createBrainModelRuntimePart2 } from "../brain/brain-model-runtime-part2.js";
 
-export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.5.0";
+export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.6.0";
 export const MAIN_BRAIN_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
 
 const CONTROLLER_KEY = "brain.main-controller.part2";
@@ -49,6 +50,17 @@ const IDENTITY_PATTERN = /(?:तुम\s+कौन|आप\s+कौन|अपन�
 function safeString(value, maximum = MAX_INPUT_CHARS) {
   if (typeof value !== "string") return "";
   return value.normalize("NFC").trim().slice(0, maximum);
+}
+
+function formatModelRuntimeStatus(runtimeDiagnostics) {
+  const runtime = runtimeDiagnostics && typeof runtimeDiagnostics === "object" ? runtimeDiagnostics : {};
+  const state = typeof runtime.state === "string" ? runtime.state : "unknown";
+  const backend = runtime.backendConfigured === true ? "configured" : "not-configured";
+  const model = runtime.modelLoaded === true ? "loaded" : runtime.modelConfigured === true ? "configured-not-loaded" : "not-configured";
+  const inference = runtime.inferenceAvailable === true ? "available" : "unavailable";
+  const core = runtime.diagnosticsModuleRegistered === true ? "registered" : "not-registered";
+  return "Runtime: " + state + " · Diagnostics Core: " + core + " · Backend: " + backend +
+    " · Model: " + model + " · Inference: " + inference;
 }
 
 function formatReasoningCoreStatus(coreDiagnostics, engineDiagnostics) {
@@ -531,6 +543,7 @@ function createMainBrainControllerPart2(options = {}) {
   const knowledge = createBrainKnowledgeEnginePart2({ core, host });
   const learning = createBrainLearningEnginePart2({ core, host });
   const mediaLearning = createBrainMediaLearningAdapterPart2({ core, learningEngine: learning, host });
+  const modelRuntime = createBrainModelRuntimePart2({ core, host });
   const reasoning = createBrainReasoningEnginePart2({ core, host });
   const planner = createBrainTaskPlannerPart2({ core, host });
   let learningCaptureEnabled = false;
@@ -577,7 +590,8 @@ function createMainBrainControllerPart2(options = {}) {
           learningCaptureEnabled,
           reasoning: reasoning.diagnostics(),
           planner: planner.diagnostics(),
-          neuralModelRuntime: "not-installed",
+          modelRuntime: modelRuntime.diagnostics(),
+          neuralModelRuntime: modelRuntime.diagnostics().inferenceAvailable ? "ready" : "unavailable",
           externalAiApi: "not-used"
         };
       }
@@ -628,6 +642,7 @@ function createMainBrainControllerPart2(options = {}) {
     initializationPromise = (async () => {
       try {
         await core.initialize();
+        await modelRuntime.initialize();
         await memory.initialize();
         await knowledge.initialize();
         await learning.initialize();
@@ -660,7 +675,8 @@ function createMainBrainControllerPart2(options = {}) {
       mode: MAIN_BRAIN_ENGINE_MODE_PART2,
       localOnly: true,
       externalAiApi: false,
-      neuralModelRuntime: "not-installed",
+      neuralModelRuntime: modelRuntime.diagnostics().inferenceAvailable ? "ready" : "unavailable",
+      modelRuntime: modelRuntime.diagnostics(),
       foundation,
       core: coreInfo,
       memory: memory.diagnostics(),
@@ -921,6 +937,7 @@ function createMainBrainControllerPart2(options = {}) {
     state = "disposing";
     disposePromise = (async () => {
       try { await planner.dispose(); } catch (_) {}
+      try { await modelRuntime.dispose(); } catch (_) {}
       try { await mediaLearning.dispose(); } catch (_) {}
       try { await learning.dispose(); } catch (_) {}
       try { await reasoning.dispose(); } catch (_) {}
@@ -958,6 +975,7 @@ function createMainBrainControllerPart2(options = {}) {
     planner,
     learning,
     mediaLearning,
+    modelRuntime,
     integration
   });
 }
@@ -1083,7 +1101,7 @@ export async function mount(context) {
   const tiles = [
     ["तर्क इंजन", "प्रारंभ की प्रतीक्षा"],
     ["Task Planner", "प्रारंभ की प्रतीक्षा"],
-    ["Neural LLM", "not-installed"],
+    ["Neural LLM", "Runtime प्रारंभ की प्रतीक्षा"],
     ["स्वायत्त निष्पादन", "not-installed"],
     ["बाहरी AI API", "उपयोग नहीं"],
     ["स्वचालित सीखना", "अभी सक्रिय नहीं"]
@@ -1334,7 +1352,8 @@ export async function mount(context) {
       const storage = current.foundation && current.foundation.storage || {};
       const plannerDiagnostics = current.planner || {};
       const plannerState = current.core && current.core.taskPlanner || "unknown";
-      const neuralState = current.core && current.core.neuralModelRuntime || "not-installed";
+      const runtimeDiagnostics = current.modelRuntime || {};
+      const neuralState = runtimeDiagnostics.inferenceAvailable === true ? "ready" : "unavailable";
       const autonomousState = current.core && current.core.autonomousExecution || "not-installed";
       if (tileValues.has("तर्क इंजन")) {
         tileValues.get("तर्क इंजन").textContent =
@@ -1346,7 +1365,8 @@ export async function mount(context) {
           " · " + (plannerDiagnostics.mode || "DAG") +
           " · " + (plannerDiagnostics.version || "");
       }
-      if (tileValues.has("Neural LLM")) tileValues.get("Neural LLM").textContent = neuralState;
+      if (tileValues.has("Neural LLM")) tileValues.get("Neural LLM").textContent =
+        neuralState + " · " + (runtimeDiagnostics.state || "unknown");
       if (tileValues.has("स्वायत्त निष्पादन")) {
         tileValues.get("स्वायत्त निष्पादन").textContent = autonomousState;
       }
@@ -1362,7 +1382,7 @@ export async function mount(context) {
         " · Storage: " + (storage.backend || "unavailable") +
         " · Memory: " + (current.memory && current.memory.state || "unknown") +
         " · Knowledge: " + (current.knowledge && current.knowledge.state || "unknown") +
-        " · Neural Model: " + neuralState + " · Autonomous Execution: " + autonomousState,
+        " · " + formatModelRuntimeStatus(runtimeDiagnostics) + " · Autonomous Execution: " + autonomousState,
         current.state !== "ready" || plannerState !== "ready");
     } catch (error) {
       setStatus(status, "Diagnostics उपलब्ध नहीं: " + (error && error.message || String(error)), true);
@@ -1795,8 +1815,9 @@ export function selfTest() {
   const checks = [];
   const check = (id, passed, detail = "") => checks.push({ id, passed: Boolean(passed), ...(detail ? { detail } : {}) });
   try {
-    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.5.0");
+    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.6.0");
     check("learning-engine-imported", typeof createBrainLearningEnginePart2 === "function");
+    check("model-runtime-imported", typeof createBrainModelRuntimePart2 === "function");
     check("contextual-reasoning-engine-imported", typeof createBrainReasoningEnginePart2 === "function");
     const readyReasoningStatus = formatReasoningCoreStatus({
       reasoningEngine: "ready",
@@ -1835,6 +1856,23 @@ export function selfTest() {
       absentReasoningStatus.includes("Registered: no") &&
       absentReasoningStatus.includes("Module: —") &&
       absentReasoningStatus.includes("Engine Instance: disposed"));
+    const runtimeNotConfigured = formatModelRuntimeStatus({
+      state: "unconfigured", backendConfigured: false, modelConfigured: false,
+      modelLoaded: false, inferenceAvailable: false, diagnosticsModuleRegistered: true
+    });
+    check("runtime-status-distinguishes-diagnostics-from-inference-availability",
+      runtimeNotConfigured.includes("Runtime: unconfigured") &&
+      runtimeNotConfigured.includes("Diagnostics Core: registered") &&
+      runtimeNotConfigured.includes("Backend: not-configured") &&
+      runtimeNotConfigured.includes("Inference: unavailable"));
+    const runtimeReady = formatModelRuntimeStatus({
+      state: "ready", backendConfigured: true, modelConfigured: true,
+      modelLoaded: true, inferenceAvailable: true, diagnosticsModuleRegistered: true
+    });
+    check("runtime-status-reports-inference-only-when-backend-and-model-are-ready",
+      runtimeReady.includes("Runtime: ready") &&
+      runtimeReady.includes("Model: loaded") &&
+      runtimeReady.includes("Inference: available"));
     check("deterministic-mode-declared", MAIN_BRAIN_ENGINE_MODE_PART2 === "deterministic-symbolic-local");
     check("greeting-intent", classifyRequest("नमस्कार").intent === "greeting");
     check("help-intent", classifyRequest("आप क्या कर सकते हैं?").intent === "help");
