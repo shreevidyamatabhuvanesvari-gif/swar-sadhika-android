@@ -11,7 +11,7 @@
 
 import { assertSafeBrainIdPart2, cloneSafeJsonPart2 } from "./brain-security-part2.js";
 
-export const BRAIN_LEARNING_VERSION_PART2 = "1.2.0";
+export const BRAIN_LEARNING_VERSION_PART2 = "1.2.1";
 export const BRAIN_LEARNING_READER_ID_PART2 = "learning.reader";
 export const BRAIN_LEARNING_WRITER_ID_PART2 = "learning.proposer";
 export const BRAIN_LEARNING_OBSERVER_ID_PART2 = "learning.observer";
@@ -349,6 +349,17 @@ function scoreCandidate(record, queryTokens) {
   return score;
 }
 
+function assertCompleteLearningScan(records, operation) {
+  if (!Array.isArray(records) || records.length >= MAX_RECORDS) {
+    fail(
+      "Learning " + operation + " के लिए bounded storage scan अधूरा हो सकता है; परिणाम सुरक्षित रूप से निर्धारित नहीं किया जा सकता।",
+      "LEARNING_SCAN_INCOMPLETE",
+      { operation, scanLimit: MAX_RECORDS, scannedRecords: Array.isArray(records) ? records.length : 0 }
+    );
+  }
+  return records;
+}
+
 function decorateCandidates(records) {
   const reviews = new Map();
   for (const item of records) {
@@ -491,7 +502,9 @@ export function createBrainLearningEnginePart2(options = {}) {
       execute: async ({ memory, input, signal }) => {
         if (signal.aborted) fail("Learning Read Task रद्द हुआ।", "TASK_ABORTED");
         if (!memory) fail("Core ने Capability-checked Memory Facade उपलब्ध नहीं कराया।", "MEMORY_FACADE_REQUIRED");
-        const records = await memory.listRecords({ limit: MAX_RECORDS });
+        const records = assertCompleteLearningScan(
+          await memory.listRecords({ limit: MAX_RECORDS }), input.operation || "read"
+        );
         const candidates = decorateCandidates(records);
         if (input.operation === "get") {
           assertSafeBrainIdPart2(input.candidateId, "Learning Candidate ID");
@@ -539,7 +552,9 @@ export function createBrainLearningEnginePart2(options = {}) {
           const normalized = normalizeCandidateInput(input.candidate);
           return withLearningWriteLock(host, "candidate-store", signal, async () => {
             assertTaskActive(signal);
-            const all = await memory.listRecords({ limit: MAX_RECORDS });
+            const all = assertCompleteLearningScan(
+              await memory.listRecords({ limit: MAX_RECORDS }), "candidate proposal"
+            );
             assertTaskActive(signal);
             const candidates = all.filter(item => item && item.schema === CANDIDATE_SCHEMA);
             if (candidates.length >= MAX_RECORDS) fail("Learning Candidate storage सीमा पूरी हो गई।", "LEARNING_STORAGE_LIMIT");
@@ -571,7 +586,9 @@ export function createBrainLearningEnginePart2(options = {}) {
           }
           return withLearningWriteLock(host, "review:" + input.candidateId, signal, async () => {
             assertTaskActive(signal);
-            const all = await memory.listRecords({ limit: MAX_RECORDS });
+            const all = assertCompleteLearningScan(
+              await memory.listRecords({ limit: MAX_RECORDS }), "candidate review"
+            );
             assertTaskActive(signal);
             const candidate = all.find(item => item && item.schema === CANDIDATE_SCHEMA && item.id === input.candidateId);
             if (!candidate) fail("Review के लिए Learning Candidate नहीं मिला।", "LEARNING_CANDIDATE_NOT_FOUND");
@@ -638,7 +655,9 @@ export function createBrainLearningEnginePart2(options = {}) {
         assertSafeBrainIdPart2(observation.moduleId, "Observed Module ID");
         return withLearningWriteLock(host, "automatic-observations", signal, async () => {
           assertTaskActive(signal);
-          const records = await memory.listRecords({ limit: MAX_RECORDS });
+          const records = assertCompleteLearningScan(
+            await memory.listRecords({ limit: MAX_RECORDS }), "automatic observation"
+          );
           assertTaskActive(signal);
           const savedCount = records.filter(item => item && item.schema === OBSERVATION_SCHEMA).length;
           if (savedCount >= MAX_AUTOMATIC_OBSERVATIONS) {
@@ -990,6 +1009,8 @@ export function createBrainLearningEnginePart2(options = {}) {
       rollback: "required-target-recorded; activation-managed-by-runtime",
       approvalTtlMs: APPROVAL_TTL_MS,
       maxExamples: MAX_EXAMPLES,
+      maxStorageScanRecords: MAX_RECORDS,
+      incompleteScanPolicy: "fail-closed",
       registeredModules: Object.freeze({
         reader: readerRegistered,
         proposer: writerRegistered,
@@ -1264,6 +1285,38 @@ export async function selfTest() {
       rollbackTarget: "1.0.0",
       testPlan: ["पुराने स्वीकृत उदाहरणों पर regression परीक्षण।"]
     };
+
+    for (let index = 0; index < MAX_RECORDS; index += 1) {
+      const record = {
+        schema: "swar-sadhika.learning-test-noise",
+        id: "learning-scan-noise-" + index,
+        createdAt: index
+      };
+      fakeCore.records.set(record.id, record);
+    }
+    let saturatedListRejected = false;
+    try { await engine.listCandidates(); }
+    catch (error) {
+      saturatedListRejected = error.code === "LEARNING_SCAN_INCOMPLETE" &&
+        error.details?.operation === "list";
+    }
+    let saturatedSearchRejected = false;
+    try { await engine.searchCandidates("intent"); }
+    catch (error) {
+      saturatedSearchRejected = error.code === "LEARNING_SCAN_INCOMPLETE" &&
+        error.details?.operation === "search";
+    }
+    let saturatedProposalRejected = false;
+    try {
+      await engine.proposeCandidate(experience, engine.issueWriteApproval(event));
+    } catch (error) {
+      saturatedProposalRejected = error.code === "LEARNING_SCAN_INCOMPLETE" &&
+        error.details?.operation === "candidate proposal";
+    }
+    check("bounded-learning-scans-fail-closed-at-storage-limit",
+      saturatedListRejected && saturatedSearchRejected && saturatedProposalRejected &&
+      fakeCore.records.size === MAX_RECORDS);
+    fakeCore.records.clear();
 
     let readOnlyWriteDenied = false;
     try {
