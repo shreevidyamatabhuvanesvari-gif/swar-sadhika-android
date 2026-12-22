@@ -15,7 +15,7 @@
  * existing engines and the Central Brain Core.
  */
 
-export const BRAIN_SYMBOLIC_REASONING_ENGINE_VERSION_PART2 = "1.0.0";
+export const BRAIN_SYMBOLIC_REASONING_ENGINE_VERSION_PART2 = "1.1.0";
 export const BRAIN_SYMBOLIC_REASONING_ENGINE_ID_PART2 = "main-brain.symbolic-reasoning";
 export const BRAIN_SYMBOLIC_REASONING_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
 
