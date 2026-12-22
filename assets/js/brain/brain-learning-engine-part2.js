@@ -1286,38 +1286,6 @@ export async function selfTest() {
       testPlan: ["पुराने स्वीकृत उदाहरणों पर regression परीक्षण।"]
     };
 
-    for (let index = 0; index < MAX_RECORDS; index += 1) {
-      const record = {
-        schema: "swar-sadhika.learning-test-noise",
-        id: "learning-scan-noise-" + index,
-        createdAt: index
-      };
-      fakeCore.records.set(record.id, record);
-    }
-    let saturatedListRejected = false;
-    try { await engine.listCandidates(); }
-    catch (error) {
-      saturatedListRejected = error.code === "LEARNING_SCAN_INCOMPLETE" &&
-        error.details?.operation === "list";
-    }
-    let saturatedSearchRejected = false;
-    try { await engine.searchCandidates("intent"); }
-    catch (error) {
-      saturatedSearchRejected = error.code === "LEARNING_SCAN_INCOMPLETE" &&
-        error.details?.operation === "search";
-    }
-    let saturatedProposalRejected = false;
-    try {
-      await engine.proposeCandidate(experience, engine.issueWriteApproval(event));
-    } catch (error) {
-      saturatedProposalRejected = error.code === "LEARNING_SCAN_INCOMPLETE" &&
-        error.details?.operation === "candidate proposal";
-    }
-    check("bounded-learning-scans-fail-closed-at-storage-limit",
-      saturatedListRejected && saturatedSearchRejected && saturatedProposalRejected &&
-      fakeCore.records.size === MAX_RECORDS);
-    fakeCore.records.clear();
-
     let readOnlyWriteDenied = false;
     try {
       await engine.proposeCandidate(experience, engine.issueWriteApproval(event));
@@ -1345,6 +1313,56 @@ export async function selfTest() {
     const writeOnlyRequest = engine.requestPermissions(event, { read: false, write: true });
     check("learning-write-permission-includes-required-read-dependency",
       writeOnlyRequest.includes("memory.read") && writeOnlyRequest.includes("memory.write"));
+
+    for (let index = 0; index < MAX_RECORDS; index += 1) {
+      const record = {
+        schema: "swar-sadhika.learning-test-noise",
+        id: "learning-scan-noise-" + index,
+        createdAt: index
+      };
+      fakeCore.records.set(record.id, record);
+    }
+    let saturatedListRejected = false;
+    try { await engine.listCandidates(); }
+    catch (error) {
+      saturatedListRejected = error.code === "LEARNING_SCAN_INCOMPLETE" &&
+        error.details?.operation === "list";
+    }
+    let saturatedSearchRejected = false;
+    try { await engine.searchCandidates("intent"); }
+    catch (error) {
+      saturatedSearchRejected = error.code === "LEARNING_SCAN_INCOMPLETE" &&
+        error.details?.operation === "search";
+    }
+    let saturatedGetRejected = false;
+    try { await engine.getCandidate("learning-candidate-saturated-target"); }
+    catch (error) {
+      saturatedGetRejected = error.code === "LEARNING_SCAN_INCOMPLETE" &&
+        error.details?.operation === "get";
+    }
+    let saturatedProposalRejected = false;
+    try {
+      await engine.proposeCandidate(experience, engine.issueWriteApproval(event));
+    } catch (error) {
+      saturatedProposalRejected = error.code === "LEARNING_SCAN_INCOMPLETE" &&
+        error.details?.operation === "candidate proposal";
+    }
+    let saturatedReviewRejected = false;
+    try {
+      await engine.reviewCandidate(
+        "learning-candidate-saturated-target",
+        "accepted",
+        engine.issueWriteApproval(event)
+      );
+    } catch (error) {
+      saturatedReviewRejected = error.code === "LEARNING_SCAN_INCOMPLETE" &&
+        error.details?.operation === "candidate review";
+    }
+    check("bounded-learning-scans-fail-closed-at-storage-limit",
+      saturatedListRejected && saturatedSearchRejected && saturatedGetRejected &&
+      saturatedProposalRejected && saturatedReviewRejected &&
+      fakeCore.records.size === MAX_RECORDS);
+    fakeCore.records.clear();
 
     const proposalApproval = engine.issueWriteApproval(event);
     const proposal = await engine.proposeCandidate(experience, proposalApproval);
@@ -1524,6 +1542,33 @@ export async function selfTest() {
       !Object.prototype.hasOwnProperty.call(storedObservation, "prompt") &&
       !Object.prototype.hasOwnProperty.call(storedObservation, "content"));
     const countBeforeDisable = observations.total;
+    while (autoCore.records.size < MAX_RECORDS) {
+      const index = autoCore.records.size;
+      const record = {
+        schema: "swar-sadhika.learning-test-noise",
+        id: "automatic-learning-scan-noise-" + index,
+        createdAt: index
+      };
+      autoCore.records.set(record.id, record);
+    }
+    const beforeSaturatedObservation = autoEngine.diagnostics().automaticObservationCount;
+    const saturatedStartedAt = Date.now();
+    autoCore.app.emit("brain:task-started", {
+      taskId: "observed-task-with-saturated-memory",
+      moduleId: "main-brain.app-status",
+      startedAt: saturatedStartedAt
+    });
+    autoCore.app.emit("brain:task-completed", {
+      taskId: "observed-task-with-saturated-memory",
+      moduleId: "main-brain.app-status",
+      startedAt: saturatedStartedAt,
+      completedAt: saturatedStartedAt + 5
+    });
+    await autoEngine.flushAutomaticLearning();
+    const saturatedObservationDiagnostics = autoEngine.diagnostics();
+    check("automatic-observation-refuses-incomplete-bounded-storage-scan",
+      saturatedObservationDiagnostics.automaticObservationLastError === "LEARNING_SCAN_INCOMPLETE" &&
+      saturatedObservationDiagnostics.automaticObservationCount === beforeSaturatedObservation);
     await autoEngine.disableAutomaticLearning();
     check("automatic-learning-can-be-disabled-and-unsubscribes",
       autoEngine.diagnostics().automaticExperienceLearning === "disabled");
