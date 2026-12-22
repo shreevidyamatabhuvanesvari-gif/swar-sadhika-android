@@ -118,9 +118,6 @@ function normalizeModelManifest(input) {
       manifest.provenance.licenseReviewed !== true) {
     fail("Model publisher, review date और explicit licence review आवश्यक हैं।", "MODEL_PROVENANCE_INCOMPLETE");
   }
-  if (typeof manifest.manifestSha256 !== "string" || !SHA256_PATTERN.test(manifest.manifestSha256)) {
-    fail("Canonical Model manifest के लिए SHA-256 अनिवार्य है।", "MODEL_MANIFEST_HASH_REQUIRED");
-  }
   if (!Array.isArray(manifest.assets) || manifest.assets.length < 1 || manifest.assets.length > MAX_ASSETS) {
     fail("Model में 1 से 64 घोषित local assets आवश्यक हैं।", "INVALID_MODEL_ASSETS");
   }
@@ -162,6 +159,9 @@ function normalizeModelManifest(input) {
       (!Array.isArray(manifest.languageTags) || manifest.languageTags.length > 32 ||
        manifest.languageTags.some(item => typeof item !== "string" || !/^[a-z]{2,3}(?:-[A-Z]{2})?$/.test(item)))) {
     fail("Model language tags अमान्य हैं।", "INVALID_MODEL_LANGUAGES");
+  }
+  if (typeof manifest.manifestSha256 !== "string" || !SHA256_PATTERN.test(manifest.manifestSha256)) {
+    fail("Canonical Model manifest के लिए SHA-256 अनिवार्य है।", "MODEL_MANIFEST_HASH_REQUIRED");
   }
   const contextTokens = boundedInteger(manifest.contextTokens, 2048, 128, MAX_CONTEXT_TOKENS, "Context tokens");
   const maxOutputTokens = boundedInteger(manifest.maxOutputTokens, 512, 1, MAX_OUTPUT_TOKENS, "Output tokens");
@@ -708,8 +708,10 @@ export function createBrainModelRuntimePart2(options = {}) {
       state = "disposed";
       if (firstError) {
         lastError = safeError(firstError);
+        disposePromise = null;
         throw new BrainModelRuntimeErrorPart2("Model Runtime disposal में cleanup विफल हुआ।", "MODEL_RUNTIME_DISPOSE_FAILED", null, false, firstError);
       }
+      disposePromise = null;
       return true;
     })();
     return disposePromise;
@@ -824,6 +826,7 @@ export async function selfTest() {
         id: "unsafe-model", version: "1.0.0", title: "Unsafe", format: "gguf",
         license: "apache-2.0", source: "https://example.org/model",
         provenance: { publisher: "Example", reviewedAt: "2026-01-01", licenseReviewed: true },
+        manifestSha256: "a".repeat(64),
         assets: [{ id: "weights", path: "../weights.gguf", kind: "weights", sizeBytes: 1, sha256: "a".repeat(64) }],
         capabilities: ["text-generation"]
       });
