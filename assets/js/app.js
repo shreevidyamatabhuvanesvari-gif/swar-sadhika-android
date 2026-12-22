@@ -977,6 +977,35 @@
       }
     }
 
+    // Start the existing Main Brain controller through the sole App entry point.
+    // The Main Brain page reuses this exact singleton through app.state; no
+    // additional index.html script tag or parallel Core is created.
+    try {
+      const brainPageUrl = new URL(
+        PAGE_BASE + "page-main-brain-part2.js",
+        document.baseURI
+      );
+      const brainPageModule = await import(brainPageUrl.href);
+      if (typeof brainPageModule.getOrCreateMainBrainControllerPart2 !== "function") {
+        throw new TypeError("Main Brain shared-controller factory उपलब्ध नहीं है।");
+      }
+      const brainController = brainPageModule.getOrCreateMainBrainControllerPart2({
+        app,
+        host: window,
+        navigate
+      });
+      const brainStatus = await brainController.initialize();
+      console.info("[Swar-Sadhika] Shared Main Brain initialized:", brainStatus.state);
+    } catch (error) {
+      console.error("[Swar-Sadhika] Shared Main Brain startup failed:", error);
+      const brainStatusNode = byId("main-brain-status");
+      if (brainStatusNode) {
+        brainStatusNode.classList.add("warn");
+        brainStatusNode.textContent = "Main Brain अभी उपलब्ध नहीं हुआ: " +
+          (error && error.message ? error.message : "स्थानीय Foundation initialization विफल");
+      }
+    }
+
     window.addEventListener("pagehide", () => {
       state.media.forEach(releaseMediaUrl);
       state.pageInstances.forEach(instance => {
