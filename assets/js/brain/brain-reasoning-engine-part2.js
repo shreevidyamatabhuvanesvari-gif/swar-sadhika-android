@@ -20,7 +20,7 @@ import {
 } from "./brain-symbolic-reasoning-engine-part2.js";
 import { cloneSafeJsonPart2 } from "./brain-security-part2.js";
 
-export const BRAIN_REASONING_ENGINE_VERSION_PART2 = "1.1.0";
+export const BRAIN_REASONING_ENGINE_VERSION_PART2 = "1.1.1";
 export const BRAIN_REASONING_ENGINE_ID_PART2 = "brain.reasoning.analyze";
 export const BRAIN_REASONING_ENGINE_MODE_PART2 = "deterministic-contextual-symbolic";
 
@@ -461,6 +461,7 @@ export function createBrainReasoningEnginePart2(options = {}) {
 
   let state = "new";
   let registered = false;
+  let registrationInProgress = false;
   let sequence = 0;
   let disposePromise = null;
   const activeRuns = new Map();
@@ -638,17 +639,46 @@ export function createBrainReasoningEnginePart2(options = {}) {
         id: BRAIN_REASONING_ENGINE_ID_PART2
       });
     }
+    if (registrationInProgress) {
+      fail("Reasoning Engine का Core Registration पहले से चल रहा है।",
+        "CORE_REGISTRATION_IN_PROGRESS");
+    }
     if (core.listModules().some(item => item.id === BRAIN_REASONING_ENGINE_ID_PART2)) {
       fail("Reasoning Module ID पहले से Core में पंजीकृत है।", "DUPLICATE_MODULE");
     }
-    core.registerModule(createCoreSkillDescriptor());
-    registered = true;
-    state = "ready";
-    return Object.freeze({
-      registered: true,
-      alreadyRegistered: false,
-      id: BRAIN_REASONING_ENGINE_ID_PART2
-    });
+
+    registrationInProgress = true;
+    try {
+      // Core publishes module-registered synchronously. A listener can dispose
+      // this Engine before registerModule() returns, so remember the in-flight
+      // registration and re-check lifecycle state before publishing readiness.
+      core.registerModule(createCoreSkillDescriptor());
+      if (state === "disposing" || state === "disposed") {
+        try { core.unregisterModule(BRAIN_REASONING_ENGINE_ID_PART2); } catch (_) {}
+        fail("Core Registration के दौरान Reasoning Engine बंद कर दिया गया।",
+          "REASONING_ENGINE_DISPOSED");
+      }
+      registered = true;
+      state = "ready";
+      return Object.freeze({
+        registered: true,
+        alreadyRegistered: false,
+        id: BRAIN_REASONING_ENGINE_ID_PART2
+      });
+    } catch (error) {
+      try { core.unregisterModule(BRAIN_REASONING_ENGINE_ID_PART2); } catch (_) {}
+      registered = false;
+      if (state !== "disposing" && state !== "disposed") state = "new";
+      if (error instanceof BrainReasoningErrorPart2) throw error;
+      throw new BrainReasoningErrorPart2(
+        "Reasoning Module का Core Registration विफल हुआ।",
+        "CORE_REGISTRATION_FAILED",
+        null,
+        error
+      );
+    } finally {
+      registrationInProgress = false;
+    }
   }
 
   function initialize() {
@@ -737,13 +767,24 @@ export function createBrainReasoningEnginePart2(options = {}) {
       if (active.length) {
         await Promise.allSettled(active.map(([, completion]) => completion));
       }
+      let cleanupError = null;
       const coreState = core.getStatus() && core.getStatus().state;
-      if (registered && coreState === "ready") {
-        core.unregisterModule(BRAIN_REASONING_ENGINE_ID_PART2);
+      if ((registered || registrationInProgress) && coreState === "ready") {
+        try { core.unregisterModule(BRAIN_REASONING_ENGINE_ID_PART2); }
+        catch (error) { cleanupError = error; }
       }
       registered = false;
-      await symbolic.dispose();
+      try { await symbolic.dispose(); }
+      catch (error) { if (!cleanupError) cleanupError = error; }
       state = "disposed";
+      if (cleanupError) {
+        throw new BrainReasoningErrorPart2(
+          "Reasoning Engine बंद हुआ, लेकिन dependency cleanup विफल हुआ।",
+          "REASONING_ENGINE_DISPOSE_FAILED",
+          null,
+          cleanupError
+        );
+      }
       return true;
     })();
     return disposePromise;
@@ -776,6 +817,9 @@ function createTestCore(options = {}) {
     registerModule(descriptor) {
       if (modules.has(descriptor.id)) fail("duplicate test module", "DUPLICATE_MODULE");
       modules.set(descriptor.id, descriptor);
+      if (typeof options.onRegister === "function") {
+        options.onRegister(descriptor, this);
+      }
       return { id: descriptor.id };
     },
     unregisterModule(id) { return modules.delete(id); },
@@ -830,6 +874,33 @@ export async function selfTest() {
     check("initialize-is-idempotent",
       engine.initialize().state === "ready" &&
       core.modules.size === 1);
+
+    let reentrantEngine = null;
+    let reentrantDispose = null;
+    const reentrantCore = createTestCore({
+      onRegister(descriptor) {
+        if (descriptor.id === BRAIN_REASONING_ENGINE_ID_PART2 && reentrantEngine) {
+          reentrantDispose = reentrantEngine.dispose();
+        }
+      }
+    });
+    reentrantEngine = createBrainReasoningEnginePart2({
+      core: reentrantCore,
+      host: globalThis
+    });
+    let reentrantInitializationRejected = false;
+    try { reentrantEngine.initialize(); }
+    catch (error) {
+      reentrantInitializationRejected = error.code === "REASONING_ENGINE_DISPOSED";
+    }
+    if (reentrantDispose) await reentrantDispose;
+    const reentrantStatus = reentrantEngine.getStatus();
+    check("reentrant-core-registration-cannot-resurrect-disposed-engine",
+      reentrantInitializationRejected &&
+      reentrantStatus.state === "disposed" &&
+      reentrantStatus.registeredWithCore === false &&
+      !reentrantCore.modules.has(BRAIN_REASONING_ENGINE_ID_PART2));
+    await reentrantEngine.dispose();
 
     const greeting = engine.analyze("नमस्कार");
     check("returns-versioned-structured-reasoning-result",
