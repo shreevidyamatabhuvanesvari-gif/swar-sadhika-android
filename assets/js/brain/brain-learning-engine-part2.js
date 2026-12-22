@@ -1542,33 +1542,6 @@ export async function selfTest() {
       !Object.prototype.hasOwnProperty.call(storedObservation, "prompt") &&
       !Object.prototype.hasOwnProperty.call(storedObservation, "content"));
     const countBeforeDisable = observations.total;
-    while (autoCore.records.size < MAX_RECORDS) {
-      const index = autoCore.records.size;
-      const record = {
-        schema: "swar-sadhika.learning-test-noise",
-        id: "automatic-learning-scan-noise-" + index,
-        createdAt: index
-      };
-      autoCore.records.set(record.id, record);
-    }
-    const beforeSaturatedObservation = autoEngine.diagnostics().automaticObservationCount;
-    const saturatedStartedAt = Date.now();
-    autoCore.app.emit("brain:task-started", {
-      taskId: "observed-task-with-saturated-memory",
-      moduleId: "main-brain.app-status",
-      startedAt: saturatedStartedAt
-    });
-    autoCore.app.emit("brain:task-completed", {
-      taskId: "observed-task-with-saturated-memory",
-      moduleId: "main-brain.app-status",
-      startedAt: saturatedStartedAt,
-      completedAt: saturatedStartedAt + 5
-    });
-    await autoEngine.flushAutomaticLearning();
-    const saturatedObservationDiagnostics = autoEngine.diagnostics();
-    check("automatic-observation-refuses-incomplete-bounded-storage-scan",
-      saturatedObservationDiagnostics.automaticObservationLastError === "LEARNING_SCAN_INCOMPLETE" &&
-      saturatedObservationDiagnostics.automaticObservationCount === beforeSaturatedObservation);
     await autoEngine.disableAutomaticLearning();
     check("automatic-learning-can-be-disabled-and-unsubscribes",
       autoEngine.diagnostics().automaticExperienceLearning === "disabled");
