@@ -15,6 +15,7 @@ import { createBrainKnowledgeEnginePart2 } from "../brain/brain-knowledge-engine
 import { createBrainLearningEnginePart2 } from "../brain/brain-learning-engine-part2.js";
 import { BRAIN_REASONING_ENGINE_ID_PART2, createBrainReasoningEnginePart2 } from "../brain/brain-reasoning-engine-part2.js";
 import { createBrainTaskPlannerPart2 } from "../brain/brain-task-planner-part2.js";
+import { createBrainMediaLearningAdapterPart2 } from "../brain/brain-media-learning-adapter-part2.js";
 
 export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.5.0";
 export const MAIN_BRAIN_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
@@ -529,6 +530,7 @@ function createMainBrainControllerPart2(options = {}) {
   const memory = createBrainMemoryEnginePart2({ core, host });
   const knowledge = createBrainKnowledgeEnginePart2({ core, host });
   const learning = createBrainLearningEnginePart2({ core, host });
+  const mediaLearning = createBrainMediaLearningAdapterPart2({ core, learningEngine: learning, host });
   const reasoning = createBrainReasoningEnginePart2({ core, host });
   const planner = createBrainTaskPlannerPart2({ core, host });
   let learningCaptureEnabled = false;
@@ -629,6 +631,7 @@ function createMainBrainControllerPart2(options = {}) {
         await memory.initialize();
         await knowledge.initialize();
         await learning.initialize();
+        await mediaLearning.initialize();
         reasoning.initialize();
         registerSkills();
         await planner.initialize();
@@ -663,6 +666,7 @@ function createMainBrainControllerPart2(options = {}) {
       memory: memory.diagnostics(),
       knowledge: knowledge.diagnostics(),
       learning: learning.diagnostics(),
+      mediaLearning: mediaLearning.diagnostics(),
       learningCaptureEnabled,
       reasoning: reasoning.diagnostics(),
       planner: planner.diagnostics(),
@@ -917,6 +921,7 @@ function createMainBrainControllerPart2(options = {}) {
     state = "disposing";
     disposePromise = (async () => {
       try { await planner.dispose(); } catch (_) {}
+      try { await mediaLearning.dispose(); } catch (_) {}
       try { await learning.dispose(); } catch (_) {}
       try { await reasoning.dispose(); } catch (_) {}
       try { await knowledge.dispose(); } catch (_) {}
@@ -952,6 +957,7 @@ function createMainBrainControllerPart2(options = {}) {
     reasoning,
     planner,
     learning,
+    mediaLearning,
     integration
   });
 }
