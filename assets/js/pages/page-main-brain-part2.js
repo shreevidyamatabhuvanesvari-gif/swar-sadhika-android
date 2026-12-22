@@ -22,7 +22,7 @@ import {
   mount as mountBrainSpeechSingingAdapterPart2
 } from "../brain/brain-speech-singing-adapter-part2.js";
 
-export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.7.0";
+export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.7.1";
 const MAIN_BRAIN_TTS_SKILL_ID_PART2 = "tts.page-speak";
 const MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2 = BRAIN_SPEECH_SINGING_ADAPTER_ID_PART2 + ".prepare";
 export const MAIN_BRAIN_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
@@ -348,6 +348,28 @@ const MAIN_BRAIN_PLANNER_DISPATCH_SKILLS = new Set([
   MAIN_BRAIN_TTS_SKILL_ID_PART2,
   MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2
 ]);
+
+function validateSingingPreparationReasoningResult(reasoningResult, expectedText) {
+  const decision = reasoningResult && reasoningResult.decision;
+  const skillInput = decision && decision.skillInput;
+  const validation = decision && decision.validation;
+  if (!reasoningResult ||
+      reasoningResult.schema !== "swar-sadhika.brain-reasoning-result" ||
+      reasoningResult.schemaVersion !== 1 ||
+      reasoningResult.status !== "dispatch-required" ||
+      reasoningResult.intent !== "singing-prepare" ||
+      !decision || decision.kind !== "dispatch" ||
+      decision.requiredSkill !== MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2 ||
+      !validation || validation.valid !== true ||
+      !skillInput || typeof skillInput !== "object" || Array.isArray(skillInput) ||
+      Object.keys(skillInput).length !== 1 ||
+      typeof expectedText !== "string" || !expectedText.trim() ||
+      Array.from(expectedText).length > MAX_INPUT_CHARS ||
+      skillInput.text !== expectedText) {
+    throw new Error("गायन-योजना आदेश को Main Brain के वास्तविक Reasoning Engine ने सत्यापित नहीं किया।");
+  }
+  return reasoningResult;
+}
 
 function buildPlannerRequest(rawText, reasoningResult, modules) {
   if (!reasoningResult || reasoningResult.schema !== "swar-sadhika.brain-reasoning-result" ||
@@ -803,19 +825,13 @@ function createMainBrainControllerPart2(options = {}) {
           ["Speech/Singing Adapter registration आवश्यक है; कोई अनुमानित योजना नहीं बनाई गई।"], 0.2,
           { speechSinging: getSpeechSingingStatus() });
       }
-      reasoningResult = Object.freeze({
-        schema: "swar-sadhika.brain-reasoning-result", status: "dispatch-required", intent: "singing-prepare",
-        answer: "स्पष्ट स्थानीय संस्कृत G2P और गायन-योजना आदेश पहचाना गया।", confidence: 0.99,
-        facts: Object.freeze([]), assumptions: Object.freeze([]),
-        evidence: Object.freeze([Object.freeze({
-          kind: "explicit-user-command", ruleId: "main-brain.explicit-singing-preparation",
-          statement: "उपयोगकर्ता ने स्पष्ट गायन योजना आदेश और पाठ दिया।", confidence: 0.99
-        })]),
-        decision: Object.freeze({
-          kind: "dispatch", requiredSkill: MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2,
-          skillInput: Object.freeze({ text: singingPreparationRequest.text })
-        })
-      });
+      reasoningResult = validateSingingPreparationReasoningResult(
+        await reasoning.run({
+          text,
+          context: { messages: safeContext }
+        }),
+        singingPreparationRequest.text
+      );
     } else if (ttsRequest) {
       if (!ttsRequest.text) {
         return makeResult("tts-speak",
@@ -2049,7 +2065,7 @@ export function selfTest() {
   const checks = [];
   const check = (id, passed, detail = "") => checks.push({ id, passed: Boolean(passed), ...(detail ? { detail } : {}) });
   try {
-    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.7.0");
+    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.7.1");
     check("learning-engine-imported", typeof createBrainLearningEnginePart2 === "function");
     check("model-runtime-imported", typeof createBrainModelRuntimePart2 === "function");
     check("contextual-reasoning-engine-imported", typeof createBrainReasoningEnginePart2 === "function");
@@ -2119,6 +2135,36 @@ export function selfTest() {
       parseSingingPreparationRequest("Prepare singing plan: Om Namah Shivaya")?.text === "Om Namah Shivaya");
     check("singing-plan-command-does-not-infer-missing-text",
       parseSingingPreparationRequest("गायन योजना बनाइए:")?.text === "");
+    const validatedSingingReasoningResult = Object.freeze({
+      schema: "swar-sadhika.brain-reasoning-result", schemaVersion: 1,
+      status: "dispatch-required", intent: "singing-prepare",
+      decision: Object.freeze({
+        kind: "dispatch",
+        requiredSkill: MAIN_BRAIN_SINGING_PREPARE_SKILL_ID_PART2,
+        skillInput: Object.freeze({ text: "ॐ नमः शिवाय" }),
+        validation: Object.freeze({ valid: true })
+      })
+    });
+    let singingReasoningResultAccepted = false;
+    try {
+      singingReasoningResultAccepted = validateSingingPreparationReasoningResult(
+        validatedSingingReasoningResult, "ॐ नमः शिवाय"
+      ) === validatedSingingReasoningResult;
+    } catch (_) {}
+    check("singing-dispatch-requires-a-successfully-validated-reasoning-result",
+      singingReasoningResultAccepted);
+    let forgedSingingReasoningResultRejected = false;
+    try {
+      validateSingingPreparationReasoningResult({
+        ...validatedSingingReasoningResult,
+        decision: {
+          ...validatedSingingReasoningResult.decision,
+          skillInput: { text: "दूसरा पाठ" }
+        }
+      }, "ॐ नमः शिवाय");
+    } catch (_) { forgedSingingReasoningResultRejected = true; }
+    check("singing-dispatch-rejects-a-result-that-changes-the-requested-text",
+      forgedSingingReasoningResultRejected);
     check("ordinary-singing-request-is-not-misclassified-as-plan",
       parseSingingPreparationRequest("मुझे गाना सुनाइए") === null);
     check("hindi-tts-prefix-command", parseTtsRequest("पढ़कर सुनाओ: ॐ नमः शिवाय")?.text === "ॐ नमः शिवाय");
