@@ -18,7 +18,8 @@ import { createBrainTaskPlannerPart2 } from "../brain/brain-task-planner-part2.j
 import { createBrainMediaLearningAdapterPart2 } from "../brain/brain-media-learning-adapter-part2.js";
 import { createBrainModelRuntimePart2 } from "../brain/brain-model-runtime-part2.js";
 
-export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.6.0";
+export const MAIN_BRAIN_PAGE_VERSION_PART2 = "1.6.1";
+const MAIN_BRAIN_TTS_SKILL_ID_PART2 = "tts.page-speak";
 export const MAIN_BRAIN_ENGINE_MODE_PART2 = "deterministic-symbolic-local";
 
 const CONTROLLER_KEY = "brain.main-controller.part2";
@@ -280,6 +281,30 @@ function formatNumber(value, host = globalThis) {
   return new NumberFormat("hi-IN", { maximumFractionDigits: 10 }).format(value);
 }
 
+
+/**
+ * Recognize only explicit, bounded local read-aloud commands.
+ * Text is returned verbatim after trimming; no speech text is inferred.
+ */
+function parseTtsRequest(rawText) {
+  const source = safeString(rawText, MAX_INPUT_CHARS);
+  const patterns = [
+    /^(?:कृपया\s*)?(?:(?:इसे|इस\s+(?:मंत्र|श्लोक|पाठ)\s+को)\s+)?(?:पढ़कर\s+)?(?:सुनाओ|सुनाइए|सुनाएँ|पढ़ो|पढ़िए)\s*[:：-]\s*([\s\S]*)$/iu,
+    /^(?:कृपया\s*)?(?:read\s+aloud|read\s+this\s+aloud|recite|speak)\s*[:：-]\s*([\s\S]*)$/iu,
+    /^([\s\S]+?)\s+(?:इसे\s+)?(?:पढ़कर\s+सुनाओ|पढ़कर\s+सुनाइए|पढ़कर\s+सुनाएँ|वाचकर\s+सुनाओ|read\s+aloud|recite\s+aloud)[.!?।]*$/iu
+  ];
+  for (const pattern of patterns) {
+    const match = source.match(pattern);
+    if (match) {
+      return Object.freeze({
+        matched: true,
+        text: safeString(match[1] || "", 20000)
+      });
+    }
+  }
+  return null;
+}
+
 function classifyRequest(rawText) {
   const text = safeString(rawText);
   const normalized = normalizeQuery(text);
@@ -306,7 +331,8 @@ const MAIN_BRAIN_PLANNER_DISPATCH_SKILLS = new Set([
   "main-brain.app-status",
   "main-brain.app-navigation",
   "main-brain.memory-search",
-  "main-brain.knowledge-search"
+  "main-brain.knowledge-search",
+  MAIN_BRAIN_TTS_SKILL_ID_PART2
 ]);
 
 function buildPlannerRequest(rawText, reasoningResult, modules) {
@@ -690,7 +716,7 @@ function createMainBrainControllerPart2(options = {}) {
     });
   }
 
-  async function respond(rawText, contextMessages = []) {
+  async function respond(rawText, contextMessages = [], trustedEvent = null) {
     const text = safeString(rawText);
     if (!text) return makeResult("empty", "कृपया अपना प्रश्न लिखें।", [], 1);
     const classification = classifyRequest(text);
@@ -710,10 +736,83 @@ function createMainBrainControllerPart2(options = {}) {
           content: safeString(item.content, 2000)
         }))
       : [];
-    const reasoningResult = await reasoning.run({
-      text,
-      context: { messages: safeContext }
-    });
+    const ttsRequest = parseTtsRequest(text);
+    let openedTtsPageForRequest = false;
+    let reasoningResult;
+    if (ttsRequest) {
+      if (!ttsRequest.text) {
+        return makeResult("tts-speak",
+          "कृपया “पढ़कर सुनाओ: ॐ नमः शिवाय” की तरह मंत्र, श्लोक या पूरा पाठ भी लिखें।",
+          ["स्पष्ट वाचन आदेश पहचाना गया; वाचन सामग्री खाली है।"], 1);
+      }
+      const granted = core.getGrantedCapabilities();
+      if (!granted.has("tts.speak")) {
+        if (!trustedEvent || trustedEvent.isTrusted !== true) {
+          return makeResult("tts-speak",
+            "स्थानीय वाचन के लिए “tts.speak” अनुमति आवश्यक है। पाठ भेजने के लिए Send बटन दबाएँ; उसी प्रत्यक्ष अनुरोध पर अनुमति माँगी जाएगी।",
+            ["TTS Permission default-deny है; कोई वाचन शुरू नहीं हुआ।"], 1);
+        }
+        try {
+          const accepted = core.requestCapabilities(["tts.speak"], trustedEvent);
+          if (!accepted.includes("tts.speak")) {
+            return makeResult("tts-speak",
+              "स्थानीय वाचन की अनुमति स्वीकृत नहीं हुई; कोई आवाज़ शुरू नहीं की गई।",
+              ["उपयोगकर्ता ने tts.speak अनुमति स्वीकार नहीं की।"], 1);
+          }
+        } catch (permissionError) {
+          return makeResult("tts-speak",
+            "स्थानीय वाचन की अनुमति नहीं मिल सकी: " +
+              (permissionError && permissionError.message || String(permissionError)),
+            ["Core Capability Gate ने अनुरोध अस्वीकार किया।"], 1);
+        }
+      }
+
+      let ttsModule = core.listModules().find(item => item.id === MAIN_BRAIN_TTS_SKILL_ID_PART2);
+      if (!ttsModule) {
+        try {
+          const navigationResult = await navigateApp("jump-text");
+          if (navigationResult === false) throw new Error("TTS Page Loader ने navigation स्वीकार नहीं किया।");
+          openedTtsPageForRequest = true;
+          ttsModule = core.listModules().find(item => item.id === MAIN_BRAIN_TTS_SKILL_ID_PART2);
+        } catch (navigationError) {
+          return makeResult("tts-speak",
+            "पहले स्थानीय TTS Page तैयार करना आवश्यक है: " +
+              (navigationError && navigationError.message || String(navigationError)),
+            ["TTS Skill अभी Core Registry में उपलब्ध नहीं है।"], 0.5);
+        }
+      }
+      if (!ttsModule || ttsModule.enabled === false ||
+          !Array.isArray(ttsModule.capabilities) || !ttsModule.capabilities.includes("tts.speak")) {
+        return makeResult("tts-speak",
+          "स्थानीय TTS Skill अभी तैयार नहीं है। TTS Page पर उपलब्ध स्थानीय Hindi/Sanskrit Voice जाँचें; फिर Main Brain में यही अनुरोध दोहराएँ।",
+          ["TTS Skill registration या local Voice readiness की पुष्टि नहीं हुई।"], 0.5);
+      }
+      reasoningResult = Object.freeze({
+        schema: "swar-sadhika.brain-reasoning-result",
+        status: "dispatch-required",
+        intent: "tts-speak",
+        answer: "स्पष्ट स्थानीय वाचन आदेश पहचाना गया।",
+        confidence: 0.99,
+        facts: Object.freeze([]),
+        assumptions: Object.freeze([]),
+        evidence: Object.freeze([Object.freeze({
+          kind: "explicit-user-command",
+          ruleId: "main-brain.explicit-local-tts-request",
+          statement: "उपयोगकर्ता ने स्पष्ट वाचन आदेश और पाठ दिया।",
+          confidence: 0.99
+        })]),
+        decision: Object.freeze({
+          kind: "dispatch",
+          requiredSkill: MAIN_BRAIN_TTS_SKILL_ID_PART2,
+          skillInput: Object.freeze({ text: ttsRequest.text })
+        })
+      });
+    } else {
+      reasoningResult = await reasoning.run({
+        text,
+        context: { messages: safeContext }
+      });
+    }
     const decision = reasoningResult.decision || {};
     const reasoningEvidence = (reasoningResult.evidence || []).map(item =>
       (item.ruleId ? item.ruleId + ": " : "") + (item.statement || "")
@@ -741,7 +840,8 @@ function createMainBrainControllerPart2(options = {}) {
         "main-brain.app-status",
         "main-brain.app-navigation",
         "main-brain.memory-search",
-        "main-brain.knowledge-search"
+        "main-brain.knowledge-search",
+        MAIN_BRAIN_TTS_SKILL_ID_PART2
       ]);
       const skill = decision.requiredSkill;
       const skillInput = decision.skillInput || {};
@@ -788,6 +888,28 @@ function createMainBrainControllerPart2(options = {}) {
             reasoningEvidence.concat(["Accepted-only local Knowledge search"]),
             reasoningResult.confidence,
             { ...reasoningDetails, records: extractSearchRecords(task.output).length });
+        }
+        if (skill === MAIN_BRAIN_TTS_SKILL_ID_PART2) {
+          if (openedTtsPageForRequest) {
+            const returned = await navigateApp("main-brain", { focusChat: true });
+            if (returned === false) {
+              return makeResult("tts-speak",
+                "स्थानीय वाचन पूरा हुआ, लेकिन Main Brain Page पर वापस navigation पूरा नहीं हुआ।",
+                reasoningEvidence.concat(["TTS Task पूरा हुआ; Main Brain वापसी जाँच आवश्यक है।"]),
+                reasoningResult.confidence,
+                { ...reasoningDetails, speech: task.output });
+            }
+          }
+          return makeResult("tts-speak",
+            "स्थानीय TTS Engine ने वाचन पूरा किया।\n" +
+              safeString(task.output && task.output.message || "वाचन समाप्त।", 500),
+            reasoningEvidence.concat([
+              "Central Brain Core Skill: " + MAIN_BRAIN_TTS_SKILL_ID_PART2,
+              "Capability Gate: tts.speak स्वीकृत",
+              "Backend: मौजूदा स्थानीय Native TTS और Sanskrit Compiler"
+            ]),
+            reasoningResult.confidence,
+            { ...reasoningDetails, speech: task.output });
         }
       } catch (error) {
         if (skill === "main-brain.memory-search" &&
@@ -1390,6 +1512,7 @@ export async function mount(context) {
   }
 
   let pendingLearningApproval = null;
+  let pendingTtsPermissionGesture = null;
 
   async function refreshLearningStatus() {
     try {
@@ -1451,13 +1574,15 @@ export async function mount(context) {
     addMessage("user", text);
     const learningApproval = pendingLearningApproval;
     pendingLearningApproval = null;
+    const ttsPermissionGesture = pendingTtsPermissionGesture;
+    pendingTtsPermissionGesture = null;
     setBusy(true);
     try {
       const reasoningContext = conversation.slice(0, -1).slice(-10).map(item => ({
         role: item.role === "user" ? "user" : "assistant",
         content: safeString(item.content, 2000)
       }));
-      const result = await controller.respond(text, reasoningContext);
+      const result = await controller.respond(text, reasoningContext, ttsPermissionGesture);
       addMessage("brain", result.answer, {
         warning: result.degraded === true || result.confidence < 0.5,
         evidence: result.evidence,
@@ -1728,7 +1853,10 @@ export async function mount(context) {
 
   listen(form, "submit", onSubmit);
   listen(sendButton, "click", event => {
-    if (event.isTrusted) pendingLearningApproval = controller.issueLearningApproval(event);
+    if (event.isTrusted) {
+      pendingLearningApproval = controller.issueLearningApproval(event);
+      pendingTtsPermissionGesture = event;
+    }
   });
   listen(learningToggleButton, "click", onLearningToggle);
   listen(learningRefreshButton, "click", refreshLearningStatus);
@@ -1755,6 +1883,7 @@ export async function mount(context) {
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();
       pendingLearningApproval = controller.issueLearningApproval(event);
+      pendingTtsPermissionGesture = event;
       if (typeof form.requestSubmit === "function") form.requestSubmit();
       else sendButton.click();
     }
@@ -1815,7 +1944,7 @@ export function selfTest() {
   const checks = [];
   const check = (id, passed, detail = "") => checks.push({ id, passed: Boolean(passed), ...(detail ? { detail } : {}) });
   try {
-    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.6.0");
+    check("version-declared", MAIN_BRAIN_PAGE_VERSION_PART2 === "1.6.1");
     check("learning-engine-imported", typeof createBrainLearningEnginePart2 === "function");
     check("model-runtime-imported", typeof createBrainModelRuntimePart2 === "function");
     check("contextual-reasoning-engine-imported", typeof createBrainReasoningEnginePart2 === "function");
@@ -1879,6 +2008,12 @@ export function selfTest() {
     check("knowledge-search-intent", classifyRequest("ज्ञानकोश में खोज शिव ध्यान").intent === "knowledge-search");
     check("app-status-intent", classifyRequest("ऐप की स्थिति जाँचिए").intent === "app-status");
     check("tts-navigation-intent", classifyRequest("TTS खोलें").route === "jump-text");
+    check("hindi-tts-prefix-command", parseTtsRequest("पढ़कर सुनाओ: ॐ नमः शिवाय")?.text === "ॐ नमः शिवाय");
+    check("hindi-tts-subject-command", parseTtsRequest("इस मंत्र को पढ़कर सुनाओ: ॐ नमः शिवाय")?.text === "ॐ नमः शिवाय");
+    check("hindi-tts-suffix-command", parseTtsRequest("ॐ नमः शिवाय पढ़कर सुनाओ")?.text === "ॐ नमः शिवाय");
+    check("english-tts-command", parseTtsRequest("Read aloud: Om Namah Shivaya")?.text === "Om Namah Shivaya");
+    check("empty-tts-command-is-not-filled-by-guess", parseTtsRequest("पढ़कर सुनाओ:")?.text === "");
+    check("ordinary-text-is-not-misclassified-as-tts", parseTtsRequest("मुझे पढ़ाई के लिए योजना बताइए") === null);
     check("nano-brain-navigation-intent", classifyRequest("नैनो ब्रेन खोलें").route === "nano-brain");
     check("arithmetic-expression-digits", extractArithmeticExpression("125 × 24 कितना होगा") === "125 * 24");
     check("arithmetic-expression-hindi-words", extractArithmeticExpression("दो जोड़ दो") === "2 + 2");
@@ -1903,7 +2038,8 @@ export function selfTest() {
     check("unsupported-question-not-misclassified", unsupported.intent === "unsupported");
     const plannerModules = [
       { id: BRAIN_REASONING_ENGINE_ID_PART2, title: "Reasoning", capabilities: [], enabled: true },
-      { id: "main-brain.memory-search", title: "Memory Search", capabilities: ["memory.read"], enabled: true }
+      { id: "main-brain.memory-search", title: "Memory Search", capabilities: ["memory.read"], enabled: true },
+      { id: MAIN_BRAIN_TTS_SKILL_ID_PART2, title: "Local TTS", capabilities: ["tts.speak"], enabled: true }
     ];
     const plannerRequest = buildPlannerRequest("मेरी स्मृति खोजें", {
       schema: "swar-sadhika.brain-reasoning-result",
@@ -1921,6 +2057,20 @@ export function selfTest() {
       plannerRequest.tasks[1].selectedModule === "main-brain.memory-search" &&
       plannerRequest.tasks[1].dependsOn.includes("task.reasoning") &&
       plannerRequest.tasks[1].requiredCapabilities.includes("memory.read"));
+    const ttsPlannerRequest = buildPlannerRequest("पढ़कर सुनाओ: ॐ नमः शिवाय", {
+      schema: "swar-sadhika.brain-reasoning-result",
+      status: "dispatch-required",
+      intent: "tts-speak",
+      decision: {
+        kind: "dispatch",
+        requiredSkill: MAIN_BRAIN_TTS_SKILL_ID_PART2,
+        skillInput: { text: "ॐ नमः शिवाय" }
+      }
+    }, plannerModules);
+    check("central-planner-accepts-tts-only-through-registered-skill-and-capability",
+      ttsPlannerRequest.tasks.length === 2 &&
+      ttsPlannerRequest.tasks[1].selectedModule === MAIN_BRAIN_TTS_SKILL_ID_PART2 &&
+      ttsPlannerRequest.tasks[1].requiredCapabilities.includes("tts.speak"));
     const plannerDisplay = toDisplayPlannerPlan({
       schema: "swar-sadhika.task-plan",
       mode: "deterministic-dependency-dag",
