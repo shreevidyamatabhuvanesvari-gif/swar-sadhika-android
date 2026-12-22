@@ -1027,11 +1027,15 @@ export async function selfTest() {
       resourceRejected && !lowDeviceRuntime.diagnostics().modelLoaded);
     await lowDeviceRuntime.dispose();
 
-    await runtime.dispose();
+    const firstDisposeResult = await runtime.dispose();
+    const terminalDiagnostics = runtime.diagnostics();
+    const secondDisposeResult = await runtime.dispose();
+    const runtimeModuleRemains = modules.has(BRAIN_MODEL_RUNTIME_ID_PART2);
     check("runtime-dispose-is-terminal-and-idempotent",
-      runtime.diagnostics().state === "disposed" &&
-      await runtime.dispose() === false &&
-      !modules.has(BRAIN_MODEL_RUNTIME_ID_PART2));
+      firstDisposeResult === true &&
+      terminalDiagnostics.state === "disposed" &&
+      secondDisposeResult === false &&
+      !runtimeModuleRemains);
   } catch (error) {
     checks.push({
       id: "model-runtime-self-test-unexpected-error",
