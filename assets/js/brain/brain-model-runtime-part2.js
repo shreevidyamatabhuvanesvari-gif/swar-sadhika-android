@@ -118,8 +118,8 @@ function normalizeModelManifest(input) {
       manifest.provenance.licenseReviewed !== true) {
     fail("Model publisher, review date और explicit licence review आवश्यक हैं।", "MODEL_PROVENANCE_INCOMPLETE");
   }
-  if (manifest.manifestSha256 !== undefined && !SHA256_PATTERN.test(manifest.manifestSha256)) {
-    fail("Manifest SHA-256 अमान्य है।", "INVALID_MODEL_MANIFEST_HASH");
+  if (typeof manifest.manifestSha256 !== "string" || !SHA256_PATTERN.test(manifest.manifestSha256)) {
+    fail("Canonical Model manifest के लिए SHA-256 अनिवार्य है।", "MODEL_MANIFEST_HASH_REQUIRED");
   }
   if (!Array.isArray(manifest.assets) || manifest.assets.length < 1 || manifest.assets.length > MAX_ASSETS) {
     fail("Model में 1 से 64 घोषित local assets आवश्यक हैं।", "INVALID_MODEL_ASSETS");
@@ -166,7 +166,10 @@ function normalizeModelManifest(input) {
   const contextTokens = boundedInteger(manifest.contextTokens, 2048, 128, MAX_CONTEXT_TOKENS, "Context tokens");
   const maxOutputTokens = boundedInteger(manifest.maxOutputTokens, 512, 1, MAX_OUTPUT_TOKENS, "Output tokens");
   if (maxOutputTokens > contextTokens) fail("Output token सीमा context सीमा से अधिक नहीं हो सकती।", "INVALID_TOKEN_BUDGET");
-  const minimumMemoryBytes = boundedInteger(manifest.minimumMemoryBytes, 0, 0, 2 ** 53 - 1, "Minimum memory");
+  const minimumMemoryBytes = boundedInteger(manifest.minimumMemoryBytes, null, 1, 2 ** 53 - 1, "Minimum memory");
+  if (minimumMemoryBytes < totalBytes) {
+    fail("Model का घोषित minimum memory budget उसके कुल assets से कम नहीं हो सकता।", "MODEL_MEMORY_BUDGET_INSUFFICIENT");
+  }
   const minimumHardwareConcurrency = boundedInteger(manifest.minimumHardwareConcurrency, 1, 1, 256, "Minimum hardware concurrency");
   return Object.freeze({
     schema: MODEL_SCHEMA, schemaVersion: MODEL_SCHEMA_VERSION,
@@ -186,6 +189,22 @@ function normalizeModelManifest(input) {
     createdAt: typeof manifest.createdAt === "string" ? manifest.createdAt : null,
     notes: typeof manifest.notes === "string" ? manifest.notes.slice(0, 1000) : null
   });
+}
+
+function manifestIntegrityPayload(normalizedManifest) {
+  const { manifestSha256, ...payload } = normalizedManifest;
+  return JSON.stringify(payload);
+}
+
+async function verifyManifestIntegrity(normalizedManifest, cryptoRef) {
+  const actual = await sha256HexPart2(manifestIntegrityPayload(normalizedManifest), cryptoRef);
+  if (actual.toLowerCase() !== normalizedManifest.manifestSha256.toLowerCase()) {
+    fail("Canonical Model manifest SHA-256 सत्यापन विफल हुआ।", "MODEL_MANIFEST_INTEGRITY_FAILED", {
+      expected: normalizedManifest.manifestSha256,
+      actual
+    });
+  }
+  return actual;
 }
 
 function normalizeBackend(backend) {
@@ -259,6 +278,7 @@ export function createBrainModelRuntimePart2(options = {}) {
   let moduleRegistered = false;
   let registrationInProgress = false;
   let activeInference = null;
+  let activeLoadController = null;
   let loadPromise = null;
   let disposePromise = null;
   let lastError = null;
@@ -275,24 +295,23 @@ export function createBrainModelRuntimePart2(options = {}) {
   function assertSignal(signal) {
     if (signal && signal.aborted) fail("Model Runtime operation रद्द हुआ।", "TASK_ABORTED", null, true);
   }
-  function getDeviceInfo() {
-    const result = deviceProvider();
-    return Promise.resolve(result).then(info => {
-      if (!isPlainObject(info)) fail("Device provider ने invalid diagnostics लौटाए।", "INVALID_DEVICE_DIAGNOSTICS");
-      const normalized = {
-        deviceMemoryGiB: typeof info.deviceMemoryGiB === "number" && Number.isFinite(info.deviceMemoryGiB) ? info.deviceMemoryGiB : null,
-        hardwareConcurrency: Number.isSafeInteger(info.hardwareConcurrency) && info.hardwareConcurrency > 0 ? info.hardwareConcurrency : null,
-        storageEstimate: isPlainObject(info.storageEstimate) ? {
-          quota: Number.isFinite(info.storageEstimate.quota) ? info.storageEstimate.quota : null,
-          usage: Number.isFinite(info.storageEstimate.usage) ? info.storageEstimate.usage : null
-        } : null,
-        secureContext: info.secureContext === true,
-        webAssembly: info.webAssembly === true,
-        webGpu: info.webGpu === true
-      };
-      lastDevice = Object.freeze(normalized);
-      return lastDevice;
-    });
+  async function getDeviceInfo() {
+    const info = await deviceProvider();
+    if (!isPlainObject(info)) fail("Device provider ने invalid diagnostics लौटाए।", "INVALID_DEVICE_DIAGNOSTICS");
+    const rawStorageEstimate = await Promise.resolve(info.storageEstimate || null);
+    const normalized = {
+      deviceMemoryGiB: typeof info.deviceMemoryGiB === "number" && Number.isFinite(info.deviceMemoryGiB) && info.deviceMemoryGiB > 0 ? info.deviceMemoryGiB : null,
+      hardwareConcurrency: Number.isSafeInteger(info.hardwareConcurrency) && info.hardwareConcurrency > 0 ? info.hardwareConcurrency : null,
+      storageEstimate: isPlainObject(rawStorageEstimate) ? {
+        quota: Number.isFinite(rawStorageEstimate.quota) ? rawStorageEstimate.quota : null,
+        usage: Number.isFinite(rawStorageEstimate.usage) ? rawStorageEstimate.usage : null
+      } : null,
+      secureContext: info.secureContext === true,
+      webAssembly: info.webAssembly === true,
+      webGpu: info.webGpu === true
+    };
+    lastDevice = Object.freeze(normalized);
+    return lastDevice;
   }
   async function checkDevice(manifestValue) {
     const info = await getDeviceInfo();
@@ -410,31 +429,58 @@ export function createBrainModelRuntimePart2(options = {}) {
     if (!backend) fail("कोई वास्तविक local inference backend उपलब्ध नहीं है।", "MODEL_BACKEND_UNAVAILABLE");
     if (loaded) return diagnostics();
     if (loadPromise) return loadPromise;
-    const signal = optionsLoad.signal || null;
-    assertSignal(signal);
+    if (!isPlainObject(optionsLoad) || Object.keys(optionsLoad).some(key => key !== "signal")) {
+      fail("Model load options में केवल AbortSignal स्वीकार्य है।", "INVALID_MODEL_LOAD_OPTIONS");
+    }
+    const callerSignal = optionsLoad.signal || null;
+    if (callerSignal && (typeof callerSignal.aborted !== "boolean" ||
+        typeof callerSignal.addEventListener !== "function" ||
+        typeof callerSignal.removeEventListener !== "function")) {
+      fail("Model load signal वैध AbortSignal होना चाहिए।", "INVALID_ABORT_SIGNAL");
+    }
+    assertSignal(callerSignal);
+    // The native trusted-event check is synchronous and remains the permission boundary.
     core.requestCapabilities(["model.inference"], event);
+    const AbortControllerConstructor = host && typeof host.AbortController === "function"
+      ? host.AbortController
+      : (typeof AbortController === "function" ? AbortController : null);
+    if (!AbortControllerConstructor) fail("इस Browser में Model load cancellation के लिए AbortController उपलब्ध नहीं है।", "ABORT_CONTROLLER_UNAVAILABLE");
+    const loadController = new AbortControllerConstructor();
+    const signal = loadController.signal;
+    const abortFromCaller = () => {
+      try { loadController.abort(callerSignal.reason); } catch (_) { loadController.abort(); }
+    };
+    if (callerSignal) callerSignal.addEventListener("abort", abortFromCaller, { once: true });
+    activeLoadController = loadController;
     state = "loading";
     lastError = null;
     loadPromise = (async () => {
-      let backendLoaded = false;
+      let backendLoadStarted = false;
       try {
+        await verifyManifestIntegrity(manifest, cryptoRef);
+        assertSignal(signal);
         await checkDevice(manifest);
+        assertSignal(signal);
         const verifiedAssets = await verifyAssets(assetProvider, signal);
         assertSignal(signal);
         const probe = await backend.probe(Object.freeze({ manifest, device: lastDevice }));
+        assertSignal(signal);
         if (!isPlainObject(probe) || probe.supported !== true || probe.localOnly !== true) {
           fail("Local backend ने Model/Device support प्रमाणित नहीं किया।", "MODEL_BACKEND_UNSUPPORTED", {
             backendId: backend.id || null
           });
         }
+        backendLoadStarted = true;
         const result = await backend.load(Object.freeze({
           manifest,
           assets: verifiedAssets,
           device: lastDevice,
           signal
         }));
-        backendLoaded = true;
         assertSignal(signal);
+        if (state === "disposing" || state === "disposed") {
+          fail("Model load के दौरान Runtime बंद किया गया।", "MODEL_RUNTIME_DISPOSED");
+        }
         if (!isPlainObject(result) || result.loaded !== true ||
             result.modelId !== manifest.id || result.modelVersion !== manifest.version) {
           fail("Backend load result model identity से मेल नहीं खाता।", "MODEL_BACKEND_LOAD_INVALID");
@@ -451,16 +497,18 @@ export function createBrainModelRuntimePart2(options = {}) {
         registerCoreModule();
         return diagnostics();
       } catch (error) {
-        if (backendLoaded) {
+        if (backendLoadStarted) {
           try { await backend.unload(); } catch (_) {}
         }
         loaded = null;
-        moduleRegistered = false;
+        try { unregisterCoreModule(); } catch (_) {}
         state = state === "disposing" || state === "disposed" ? state : (backend ? "failed" : "backend-unavailable");
         lastError = safeError(error);
         if (error instanceof BrainModelRuntimeErrorPart2) throw error;
         throw new BrainModelRuntimeErrorPart2("Local Model load विफल हुआ।", "MODEL_LOAD_FAILED", null, false, error);
       } finally {
+        if (callerSignal) callerSignal.removeEventListener("abort", abortFromCaller);
+        if (activeLoadController === loadController) activeLoadController = null;
         loadPromise = null;
       }
     })();
@@ -476,6 +524,11 @@ export function createBrainModelRuntimePart2(options = {}) {
     if (Object.keys(inferenceOptions).some(key => !allowed.has(key))) fail("Inference options में अज्ञात property मिली।", "UNKNOWN_INFERENCE_OPTION");
     if (activeInference) fail("इस Model Runtime में एक समय में केवल एक inference task चलेगा।", "INFERENCE_BUSY", null, true);
     const signal = inferenceOptions.signal || null;
+    if (signal && (typeof signal.aborted !== "boolean" ||
+        typeof signal.addEventListener !== "function" ||
+        typeof signal.removeEventListener !== "function")) {
+      fail("Inference signal वैध AbortSignal होना चाहिए।", "INVALID_ABORT_SIGNAL");
+    }
     assertSignal(signal);
     const maxOutputTokens = boundedInteger(inferenceOptions.maxOutputTokens, manifest.maxOutputTokens, 1,
       Math.min(MAX_OUTPUT_TOKENS, manifest.maxOutputTokens), "Output tokens");
@@ -483,59 +536,81 @@ export function createBrainModelRuntimePart2(options = {}) {
     if (typeof temperature !== "number" || !Number.isFinite(temperature) || temperature < 0 || temperature > 2) {
       fail("Inference temperature 0 से 2 के बीच होना चाहिए।", "INVALID_INFERENCE_TEMPERATURE");
     }
-    const controller = typeof host.AbortController === "function" ? new host.AbortController() : new AbortController();
+    const taskId = inferenceOptions.taskId === undefined
+      ? "model-inference-" + (++sequence)
+      : inferenceOptions.taskId;
+    if (typeof taskId !== "string" || !ID_PATTERN.test(taskId)) {
+      fail("Inference task ID अमान्य है।", "INVALID_INFERENCE_TASK_ID");
+    }
+    const AbortControllerConstructor = host && typeof host.AbortController === "function"
+      ? host.AbortController
+      : (typeof AbortController === "function" ? AbortController : null);
+    if (!AbortControllerConstructor) fail("इस Browser में Inference cancellation के लिए AbortController उपलब्ध नहीं है।", "ABORT_CONTROLLER_UNAVAILABLE");
+    const controller = new AbortControllerConstructor();
     const abortFromCaller = () => { try { controller.abort(signal.reason); } catch (_) { controller.abort(); } };
     if (signal) signal.addEventListener("abort", abortFromCaller, { once: true });
-    const task = { id: inferenceOptions.taskId || "model-inference-" + (++sequence), controller };
+    const task = { id: taskId, controller, promise: null };
     activeInference = task;
-    try {
-      const raw = await backend.infer(Object.freeze({
-        prompt: prompt.trim(),
-        maxOutputTokens,
-        temperature,
-        signal: controller.signal,
-        model: loaded,
-        manifest
-      }));
-      assertSignal(controller.signal);
-      let output;
-      try { output = cloneSafeJsonPart2(raw); }
-      catch (error) { fail("Inference backend ने non-JSON या unsafe output लौटाया।", "INVALID_MODEL_OUTPUT", null, false, error); }
-      if (!isPlainObject(output) || typeof output.text !== "string" ||
-          output.text.length > MAX_OUTPUT_CHARS) {
-        fail("Inference output schema या आकार अमान्य है।", "INVALID_MODEL_OUTPUT");
+    const execution = (async () => {
+      try {
+        const raw = await backend.infer(Object.freeze({
+          prompt: prompt.trim(),
+          maxOutputTokens,
+          temperature,
+          signal: controller.signal,
+          model: loaded,
+          manifest
+        }));
+        assertSignal(controller.signal);
+        let output;
+        try { output = cloneSafeJsonPart2(raw); }
+        catch (error) { fail("Inference backend ने non-JSON या unsafe output लौटाया।", "INVALID_MODEL_OUTPUT", null, false, error); }
+        if (!isPlainObject(output) || typeof output.text !== "string" ||
+            output.text.length > MAX_OUTPUT_CHARS) {
+          fail("Inference output schema या आकार अमान्य है।", "INVALID_MODEL_OUTPUT");
+        }
+        const usage = isPlainObject(output.usage) ? {
+          inputTokens: Number.isSafeInteger(output.usage.inputTokens) && output.usage.inputTokens >= 0
+            ? output.usage.inputTokens : null,
+          outputTokens: Number.isSafeInteger(output.usage.outputTokens) && output.usage.outputTokens >= 0 &&
+            output.usage.outputTokens <= maxOutputTokens ? output.usage.outputTokens : null
+        } : null;
+        return Object.freeze({
+          schema: "swar-sadhika.model-inference-result",
+          modelId: manifest.id,
+          modelVersion: manifest.version,
+          backendId: loaded.backendId,
+          text: output.text,
+          finishReason: typeof output.finishReason === "string" ? output.finishReason.slice(0, 80) : "unknown",
+          usage: usage ? Object.freeze(usage) : null,
+          localOnly: true,
+          completedAt: Date.now()
+        });
+      } catch (error) {
+        lastError = safeError(error);
+        if (error instanceof BrainModelRuntimeErrorPart2) throw error;
+        if (controller.signal.aborted) fail("Inference task रद्द हुआ।", "TASK_ABORTED", null, true, error);
+        throw new BrainModelRuntimeErrorPart2("Local Model inference विफल हुआ।", "MODEL_INFERENCE_FAILED", null, false, error);
+      } finally {
+        if (signal) signal.removeEventListener("abort", abortFromCaller);
+        if (activeInference === task) activeInference = null;
       }
-      return Object.freeze({
-        schema: "swar-sadhika.model-inference-result",
-        modelId: manifest.id,
-        modelVersion: manifest.version,
-        backendId: loaded.backendId,
-        text: output.text,
-        finishReason: typeof output.finishReason === "string" ? output.finishReason.slice(0, 80) : "unknown",
-        usage: isPlainObject(output.usage) ? Object.freeze({
-          inputTokens: Number.isSafeInteger(output.usage.inputTokens) && output.usage.inputTokens >= 0 ? output.usage.inputTokens : null,
-          outputTokens: Number.isSafeInteger(output.usage.outputTokens) && output.usage.outputTokens >= 0 ? output.usage.outputTokens : null
-        }) : null,
-        localOnly: true,
-        completedAt: Date.now()
-      });
-    } catch (error) {
-      lastError = safeError(error);
-      if (error instanceof BrainModelRuntimeErrorPart2) throw error;
-      if (controller.signal.aborted) fail("Inference task रद्द हुआ।", "TASK_ABORTED", null, true, error);
-      throw new BrainModelRuntimeErrorPart2("Local Model inference विफल हुआ।", "MODEL_INFERENCE_FAILED", null, false, error);
-    } finally {
-      if (signal) signal.removeEventListener("abort", abortFromCaller);
-      if (activeInference === task) activeInference = null;
-    }
+    })();
+    task.promise = execution;
+    return execution;
   }
   async function unloadModel() {
     ensureUsable();
-    if (activeInference) {
-      try { activeInference.controller.abort("model-unload"); } catch (_) { activeInference.controller.abort(); }
+    if (activeLoadController) {
+      try { activeLoadController.abort("model-unload"); } catch (_) { activeLoadController.abort(); }
     }
     if (loadPromise) {
       try { await loadPromise; } catch (_) {}
+    }
+    const inference = activeInference;
+    if (inference) {
+      try { inference.controller.abort("model-unload"); } catch (_) { inference.controller.abort(); }
+      if (inference.promise) { try { await inference.promise; } catch (_) {} }
     }
     let error = null;
     if (backend && loaded) {
@@ -586,11 +661,16 @@ export function createBrainModelRuntimePart2(options = {}) {
     if (state === "disposed") return false;
     state = "disposing";
     disposePromise = (async () => {
-      if (activeInference) {
-        try { activeInference.controller.abort("runtime-disposed"); } catch (_) { activeInference.controller.abort(); }
+      if (activeLoadController) {
+        try { activeLoadController.abort("runtime-disposed"); } catch (_) { activeLoadController.abort(); }
       }
       if (loadPromise) {
         try { await loadPromise; } catch (_) {}
+      }
+      const inference = activeInference;
+      if (inference) {
+        try { inference.controller.abort("runtime-disposed"); } catch (_) { inference.controller.abort(); }
+        if (inference.promise) { try { await inference.promise; } catch (_) {} }
       }
       let firstError = null;
       if (backend && loaded) {
@@ -728,12 +808,23 @@ export async function selfTest() {
       minimumHardwareConcurrency: 2,
       languageTags: ["hi", "sa", "en"]
     };
+    const hashInput = normalizeModelManifest({ ...manifest, manifestSha256: "0".repeat(64) });
+    manifest.manifestSha256 = await sha256HexPart2(manifestIntegrityPayload(hashInput), globalThis.crypto);
     const normalized = runtime.configureModel(manifest);
     check("model-manifest-validates-local-provenance-integrity-and-resource-contract",
       normalized.id === manifest.id && normalized.assets.length === 1 &&
       normalized.totalAssetBytes === bytes.byteLength && normalized.minimumMemoryBytes === 1024);
 
     runtime.configureBackend(backend);
+    let manifestIntegrityRejected = false;
+    try {
+      runtime.configureModel({ ...manifest, manifestSha256: "0".repeat(64) });
+      await runtime.loadModel(async () => bytes, trustedEvent);
+    } catch (error) {
+      manifestIntegrityRejected = error.code === "MODEL_MANIFEST_INTEGRITY_FAILED";
+    }
+    check("manifest-checksum-is-required-and-verified-before-asset-load", manifestIntegrityRejected);
+    runtime.configureModel(manifest);
     let permissionDenied = false;
     try { await runtime.loadModel(async () => bytes, null); }
     catch (error) { permissionDenied = error.code === "USER_GESTURE_REQUIRED"; }
