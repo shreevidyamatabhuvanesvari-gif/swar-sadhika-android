@@ -359,9 +359,18 @@ export function createBrainModelRuntimePart2(options = {}) {
   function registerCoreModule() {
     if (moduleRegistered) return false;
     if (registrationInProgress) fail("Model Runtime Core registration पहले से चल रहा है।", "CORE_REGISTRATION_IN_PROGRESS");
+    const existingModules = core.listModules();
+    if (!Array.isArray(existingModules)) {
+      fail("Central Core की Module Registry पढ़ी नहीं जा सकी।", "CORE_MODULE_REGISTRY_UNAVAILABLE");
+    }
+    if (existingModules.some(item => item && item.id === BRAIN_MODEL_RUNTIME_ID_PART2)) {
+      fail("Model Runtime का Module ID पहले से किसी अन्य module के पास है।", "MODEL_RUNTIME_MODULE_CONFLICT");
+    }
     registrationInProgress = true;
+    let registeredByThisRuntime = false;
     try {
       core.registerModule(createCoreDescriptor());
+      registeredByThisRuntime = true;
       if (state === "disposing" || state === "disposed") {
         try { core.unregisterModule(BRAIN_MODEL_RUNTIME_ID_PART2); } catch (_) {}
         fail("Core registration के दौरान Model Runtime बंद हुआ।", "MODEL_RUNTIME_DISPOSED");
@@ -369,7 +378,11 @@ export function createBrainModelRuntimePart2(options = {}) {
       moduleRegistered = true;
       return true;
     } catch (error) {
-      try { core.unregisterModule(BRAIN_MODEL_RUNTIME_ID_PART2); } catch (_) {}
+      // Never remove a pre-existing module when Core rejects a duplicate ID.
+      // Cleanup is allowed only after this Runtime's own registration returned.
+      if (registeredByThisRuntime) {
+        try { core.unregisterModule(BRAIN_MODEL_RUNTIME_ID_PART2); } catch (_) {}
+      }
       moduleRegistered = false;
       throw error;
     } finally {
@@ -378,9 +391,11 @@ export function createBrainModelRuntimePart2(options = {}) {
   }
   function unregisterCoreModule() {
     if (!moduleRegistered && !registrationInProgress) return false;
-    try { core.unregisterModule(BRAIN_MODEL_RUNTIME_ID_PART2); }
-    finally { moduleRegistered = false; }
-    return true;
+    const removed = core.unregisterModule(BRAIN_MODEL_RUNTIME_ID_PART2);
+    if (removed || !core.listModules().some(item => item && item.id === BRAIN_MODEL_RUNTIME_ID_PART2)) {
+      moduleRegistered = false;
+    }
+    return removed;
   }
   function configureModel(input) {
     ensureUsable();
@@ -440,7 +455,11 @@ export function createBrainModelRuntimePart2(options = {}) {
     }
     assertSignal(callerSignal);
     // The native trusted-event check is synchronous and remains the permission boundary.
-    core.requestCapabilities(["model.inference"], event);
+    const grantedCapabilities = core.requestCapabilities(["model.inference"], event);
+    if (!Array.isArray(grantedCapabilities) || !grantedCapabilities.includes("model.inference")) {
+      fail("स्थानीय Model चलाने के लिए model.inference अनुमति स्वीकृत होना आवश्यक है।",
+        "MODEL_INFERENCE_PERMISSION_DENIED");
+    }
     const AbortControllerConstructor = host && typeof host.AbortController === "function"
       ? host.AbortController
       : (typeof AbortController === "function" ? AbortController : null);
@@ -714,6 +733,8 @@ export async function selfTest() {
   const grants = new Set();
   const modules = new Map();
   const trustedEvent = Object.freeze({ type: "click", isTrusted: true });
+  let permissionMode = "allow";
+  let onCoreRegister = null;
   const deviceProvider = () => ({
     deviceMemoryGiB: 8,
     hardwareConcurrency: 8,
@@ -741,12 +762,14 @@ export async function selfTest() {
       registerModule(descriptor) {
         if (modules.has(descriptor.id)) fail("duplicate", "DUPLICATE_MODULE");
         modules.set(descriptor.id, descriptor);
+        if (typeof onCoreRegister === "function") onCoreRegister(descriptor);
         return { id: descriptor.id };
       },
       unregisterModule(id) { return modules.delete(id); },
       listModules() { return [...modules.values()].map(item => ({ id: item.id })); },
       requestCapabilities(capabilities, event) {
         if (!event || event.isTrusted !== true || event.type !== "click") fail("gesture", "USER_GESTURE_REQUIRED");
+        if (permissionMode === "deny") return [];
         capabilities.forEach(item => grants.add(item));
         return capabilities.slice();
       },
@@ -829,6 +852,21 @@ export async function selfTest() {
     try { await runtime.loadModel(async () => bytes, null); }
     catch (error) { permissionDenied = error.code === "USER_GESTURE_REQUIRED"; }
     check("model-load-requires-explicit-user-gesture-and-core-permission", permissionDenied);
+    permissionMode = "deny";
+    let deniedAssetProviderCalled = false;
+    let explicitDenialRejected = false;
+    try {
+      await runtime.loadModel(async () => {
+        deniedAssetProviderCalled = true;
+        return bytes;
+      }, trustedEvent);
+    } catch (error) {
+      explicitDenialRejected = error.code === "MODEL_INFERENCE_PERMISSION_DENIED";
+    }
+    permissionMode = "allow";
+    check("user-denied-model-inference-permission-blocks-all-model-loading",
+      explicitDenialRejected && !deniedAssetProviderCalled &&
+      runtime.diagnostics().modelLoaded === false);
 
     let integrityRejected = false;
     try {
@@ -859,6 +897,45 @@ export async function selfTest() {
     await runtime.unloadModel();
     check("unload-releases-backend-and-unregisters-core-module",
       unloadCount === 1 && runtime.diagnostics().modelLoaded === false &&
+      !modules.has(BRAIN_MODEL_RUNTIME_ID_PART2));
+
+    const existingRuntimeModule = { id: BRAIN_MODEL_RUNTIME_ID_PART2, owner: "pre-existing-test-module" };
+    modules.set(BRAIN_MODEL_RUNTIME_ID_PART2, existingRuntimeModule);
+    const collisionRuntime = createBrainModelRuntimePart2({
+      core, host: globalThis, deviceProvider, backend
+    });
+    collisionRuntime.configureModel(manifest);
+    let existingModulePreserved = false;
+    try {
+      await collisionRuntime.loadModel(async () => bytes, trustedEvent);
+    } catch (error) {
+      existingModulePreserved = error.code === "MODEL_RUNTIME_MODULE_CONFLICT" &&
+        modules.get(BRAIN_MODEL_RUNTIME_ID_PART2) === existingRuntimeModule;
+    }
+    check("duplicate-core-module-conflict-never-removes-pre-existing-module",
+      existingModulePreserved && !collisionRuntime.diagnostics().moduleRegistered);
+    await collisionRuntime.dispose();
+    modules.delete(BRAIN_MODEL_RUNTIME_ID_PART2);
+
+    let reentrantRuntime = null;
+    let reentrantRegistrationRejected = false;
+    reentrantRuntime = createBrainModelRuntimePart2({
+      core, host: globalThis, deviceProvider, backend
+    });
+    reentrantRuntime.configureModel(manifest);
+    onCoreRegister = descriptor => {
+      if (descriptor.id === BRAIN_MODEL_RUNTIME_ID_PART2) void reentrantRuntime.dispose();
+    };
+    try {
+      await reentrantRuntime.loadModel(async () => bytes, trustedEvent);
+    } catch (error) {
+      reentrantRegistrationRejected = error.code === "MODEL_RUNTIME_DISPOSED";
+    }
+    onCoreRegister = null;
+    await reentrantRuntime.dispose();
+    check("reentrant-core-registration-cannot-resurrect-disposed-runtime",
+      reentrantRegistrationRejected &&
+      reentrantRuntime.diagnostics().state === "disposed" &&
       !modules.has(BRAIN_MODEL_RUNTIME_ID_PART2));
 
     const lowDeviceRuntime = createBrainModelRuntimePart2({
