@@ -102,6 +102,28 @@ jobs:
           console.log(`Security + Integration + Page self-tests: ${passed}/${total} PASS.`);
           NODE
 
+      - name: Run Local Model Runtime self-test when the module is present
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f assets/js/brain/brain-model-runtime-part2.js ]]; then
+            echo "SKIP: Local Model Runtime module is not present in this commit."
+            exit 0
+          fi
+          node --input-type=module <<'NODE'
+          import { selfTest } from "./assets/js/brain/brain-model-runtime-part2.js";
+          const result = await selfTest();
+          const valid = result && result.status === "PASSED" &&
+            Number.isInteger(result.total) && Number.isInteger(result.passed) &&
+            Number.isInteger(result.failed) && result.failed === 0 &&
+            result.passed === result.total && Array.isArray(result.checks) &&
+            result.checks.length === result.total &&
+            result.checks.every(check => check && check.passed === true);
+          console.log(JSON.stringify(result, null, 2));
+          console.log(`${valid ? "PASS" : "FAIL"} Local Model Runtime: ${result?.passed ?? 0}/${result?.total ?? 0}`);
+          if (!valid) throw new Error("Local Model Runtime self-test failed or returned an invalid contract.");
+          NODE
+
       - name: Run complete Brain Foundation aggregate self-test
         shell: bash
         run: |
