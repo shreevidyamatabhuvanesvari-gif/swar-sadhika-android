@@ -1,0 +1,129 @@
+name: Swar-Sadhika Android APK Build
+
+on:
+  push:
+    branches: ["feature/android-native-wrapper-20261226"]
+    paths:
+      - "android/**"
+      - ".github/workflows/swar-sadhika-android-apk.yml"
+      - "index.html"
+      - "assets/**"
+      - "modules/**"
+      - "sanskrit-display-studio.html"
+      - "vocal-singing-test-part2.html"
+  pull_request:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/swar-sadhika-android-apk.yml"
+      - "index.html"
+      - "assets/**"
+      - "modules/**"
+      - "sanskrit-display-studio.html"
+      - "vocal-singing-test-part2.html"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swar-sadhika-android-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate-and-build:
+    name: Validate real Swar-Sadhika source and build APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout Swar-Sadhika source
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run existing source regression tests
+        run: |
+          npm test
+          npm run validate:progress
+
+      - name: Verify this is the real Swar-Sadhika entry page
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -F '<title>Swar-Sadhika Android | Index Panel</title>' index.html
+          grep -F 'Swar-Sadhika' android/app/src/main/AndroidManifest.xml
+          test -s assets/js/pages/page-tts.js
+          test -s assets/js/tts/tts-engine.js
+          test -s assets/js/tts/sanskrit-g2p-engine.js
+          test -s assets/js/tts/sanskrit-pronunciation-compiler.js
+          test -s assets/js/native/native-audio-bridge.js
+          test -s assets/js/native/pcm-speech-to-singing-engine.js
+          test -s modules/voice-studio-part2.js
+          test -s modules/vocal-singing-engine-part2.js
+          ! grep -F 'AI कार्यक्षेत्र' index.html
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: "platform-tools"
+
+      - name: Install Android API 37.0 platform and Build Tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --list --channel=3 > "$RUNNER_TEMP/android-sdk-packages.txt"
+          grep -E 'platforms;android-37\.0[[:space:]]' "$RUNNER_TEMP/android-sdk-packages.txt"
+          grep -F 'build-tools;37.0.0' "$RUNNER_TEMP/android-sdk-packages.txt"
+          sdkmanager --channel=3 "platforms;android-37.0" "build-tools;37.0.0"
+          platform_dir="$ANDROID_HOME/platforms/android-37.0"
+          test -s "$platform_dir/android.jar"
+          grep -F 'AndroidVersion.ApiLevel=37' "$platform_dir/source.properties"
+          test -x "$ANDROID_HOME/build-tools/37.0.0/aapt2"
+          legacy_dir="$ANDROID_HOME/platforms/android-37"
+          if [[ ! -e "$legacy_dir" && ! -L "$legacy_dir" ]]; then
+            ln -s "android-37.0" "$legacy_dir"
+          fi
+          test -s "$legacy_dir/android.jar"
+
+      - name: Build Android debug APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon clean assembleDebug
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk"
+          sha256sum "$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$apk"
+          "$ANDROID_HOME/build-tools/37.0.0/aapt" dump badging "$apk" | grep -E "^package:|^sdkVersion:|^targetSdkVersion:"
+
+      - name: Inspect packaged real app entry and key assets
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          unzip -l "$apk" | grep -E 'assets/index.html|assets/assets/js/pages/page-tts.js|assets/assets/js/native/native-audio-bridge.js|assets/assets/js/native/pcm-speech-to-singing-engine.js|assets/modules/voice-studio-part2.js'
+          unzip -p "$apk" assets/index.html | grep -F '<title>Swar-Sadhika Android | Index Panel</title>'
+          ! unzip -p "$apk" assets/index.html | grep -F 'AI कार्यक्षेत्र'
+
+      - name: Export installable APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: swar-sadhika-android-debug-20261226
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
